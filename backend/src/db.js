@@ -220,7 +220,7 @@ async function exec(sql) {
 
 // ---------------------------------------------------------------------
 // Schema. The two dialects differ only in identity/timestamp syntax;
-// column names and constraints (Buy/Invest only, four categories,
+// column names and constraints (Buy/Sell/Invest, four categories,
 // enquiry/site-visit statuses) are the same.
 // ---------------------------------------------------------------------
 
@@ -238,7 +238,7 @@ const propertyColumnsSql = (identity, timestamp) => `
   CREATE TABLE IF NOT EXISTS properties (
     id ${identity},
     title TEXT NOT NULL,
-    purpose TEXT NOT NULL CHECK (purpose IN ('buy', 'invest')),
+    purpose TEXT NOT NULL CHECK (purpose IN ('buy', 'sell', 'invest')),
     category TEXT NOT NULL DEFAULT 'Residential'
       CHECK (category IN ('Open Plots', 'Agricultural Lands', 'Commercial', 'Residential')),
     type TEXT NOT NULL,
@@ -365,6 +365,111 @@ async function addMissingColumns(table, migrations) {
   return existing;
 }
 
+// Existing Neon databases were created when Sell was not a property
+// purpose, so their CHECK constraint only allows buy/invest. Replace
+// only purpose CHECK constraints (category/status checks are untouched)
+// and add the Buy/Sell/Invest constraint. Idempotent on every startup.
+async function migratePostgresPurposeConstraint() {
+  await exec(`
+    DELETE FROM properties WHERE purpose = 'rent' AND (
+      (title = 'Sunlit 2 BHK close to HITEC City' AND price = 42000) OR
+      (title = 'Compact 1 BHK for young professionals' AND price = 22000) OR
+      (title = 'Family 3 BHK in a gated community' AND price = 65000) OR
+      (title = 'Bright 2 BHK near the metro' AND price = 35000)
+    );
+    UPDATE properties SET purpose = 'buy', featured = 0 WHERE purpose = 'rent';
+
+    DO $$
+    DECLARE constraint_row RECORD;
+    BEGIN
+      FOR constraint_row IN
+        SELECT conname FROM pg_constraint
+        WHERE conrelid = 'properties'::regclass AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%purpose%'
+      LOOP
+        EXECUTE format('ALTER TABLE properties DROP CONSTRAINT %I', constraint_row.conname);
+      END LOOP;
+      ALTER TABLE properties
+        ADD CONSTRAINT properties_purpose_check
+        CHECK (purpose IN ('buy', 'sell', 'invest'));
+    END $$;
+  `);
+}
+
+const SQLITE_PROPERTY_COLUMNS = [
+  'id', 'title', 'purpose', 'category', 'type', 'area', 'city', 'price',
+  'bedrooms', 'bathrooms', 'size_sqft', 'plot_size', 'total_square_yards',
+  'road_facing', 'road_size', 'venture_name', 'location_name', 'village',
+  'mandal', 'district', 'state', 'national_highway_distance',
+  'service_road_distance', 'outer_ring_road_distance',
+  'regional_ring_road_distance', 'owner_rate_per_sq_yard',
+  'final_negotiable_rate_per_sq_yard', 'description', 'image_url',
+  'image_urls', 'featured', 'created_at',
+];
+
+// SQLite cannot alter a table CHECK in place. If an existing local
+// database predates the Sell purpose, rebuild just the properties table
+// with the current schema, preserving every row/column. Foreign keys
+// from favourites/enquiries/site_visits keep pointing at "properties".
+function migrateSqlitePurposeConstraint() {
+  const row = sqlite.prepare(
+    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'properties'",
+  ).get();
+  if (!row?.sql || row.sql.includes("'sell'")) return;
+  const existing = new Set(
+    sqlite.prepare('PRAGMA table_info(properties)').all().map((column) => column.name),
+  );
+  const columns = SQLITE_PROPERTY_COLUMNS.filter((column) => existing.has(column));
+  const columnList = columns.join(', ');
+  sqlite.exec(`
+    PRAGMA foreign_keys = OFF;
+    PRAGMA legacy_alter_table = ON;
+    BEGIN;
+    CREATE TABLE properties_sell_migration (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title TEXT NOT NULL,
+      purpose TEXT NOT NULL CHECK (purpose IN ('buy', 'sell', 'invest')),
+      category TEXT NOT NULL DEFAULT 'Residential'
+        CHECK (category IN ('Open Plots', 'Agricultural Lands', 'Commercial', 'Residential')),
+      type TEXT NOT NULL,
+      area TEXT NOT NULL,
+      city TEXT NOT NULL DEFAULT 'Hyderabad',
+      price INTEGER NOT NULL,
+      bedrooms INTEGER NOT NULL DEFAULT 0,
+      bathrooms INTEGER NOT NULL DEFAULT 0,
+      size_sqft INTEGER NOT NULL DEFAULT 0,
+      plot_size TEXT NOT NULL DEFAULT '',
+      total_square_yards DOUBLE PRECISION NOT NULL DEFAULT 0,
+      road_facing TEXT NOT NULL DEFAULT '',
+      road_size TEXT NOT NULL DEFAULT '',
+      venture_name TEXT NOT NULL DEFAULT '',
+      location_name TEXT NOT NULL DEFAULT '',
+      village TEXT NOT NULL DEFAULT '',
+      mandal TEXT NOT NULL DEFAULT '',
+      district TEXT NOT NULL DEFAULT '',
+      state TEXT NOT NULL DEFAULT 'Telangana',
+      national_highway_distance TEXT NOT NULL DEFAULT '',
+      service_road_distance TEXT NOT NULL DEFAULT '',
+      outer_ring_road_distance TEXT NOT NULL DEFAULT '',
+      regional_ring_road_distance TEXT NOT NULL DEFAULT '',
+      owner_rate_per_sq_yard DOUBLE PRECISION NOT NULL DEFAULT 0,
+      final_negotiable_rate_per_sq_yard DOUBLE PRECISION NOT NULL DEFAULT 0,
+      description TEXT NOT NULL DEFAULT '',
+      image_url TEXT NOT NULL DEFAULT '',
+      image_urls TEXT NOT NULL DEFAULT '[]',
+      featured INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    INSERT INTO properties_sell_migration (${columnList})
+      SELECT ${columnList} FROM properties;
+    DROP TABLE properties;
+    ALTER TABLE properties_sell_migration RENAME TO properties;
+    COMMIT;
+    PRAGMA legacy_alter_table = OFF;
+    PRAGMA foreign_keys = ON;
+  `);
+}
+
 async function migrateSchema() {
   if (isPostgres) {
     await exec(propertyColumnsSql(
@@ -386,7 +491,15 @@ async function migrateSchema() {
     status: "TEXT NOT NULL DEFAULT 'new'",
   });
 
-  if (!isPostgres) {
+  if (isPostgres) {
+    await migratePostgresPurposeConstraint();
+  } else {
+    // Replace any older purpose guards (buy/invest only) with Sell-aware
+    // guards below; the table CHECK itself is rebuilt after rent cleanup.
+    await exec(`
+      DROP TRIGGER IF EXISTS properties_purpose_insert_guard;
+      DROP TRIGGER IF EXISTS properties_purpose_update_guard;
+    `);
     // An old SQLite table's CHECK constraint cannot be altered in place.
     // These triggers enforce the current purpose/category/status rules on
     // migrated databases too; fresh databases also have CHECK constraints.
@@ -414,13 +527,13 @@ async function migrateSchema() {
 
       CREATE TRIGGER IF NOT EXISTS properties_purpose_insert_guard
       BEFORE INSERT ON properties
-      WHEN NEW.purpose NOT IN ('buy', 'invest')
-      BEGIN SELECT RAISE(ABORT, 'Property purpose must be buy or invest'); END;
+      WHEN NEW.purpose NOT IN ('buy', 'sell', 'invest')
+      BEGIN SELECT RAISE(ABORT, 'Property purpose must be buy, sell or invest'); END;
 
       CREATE TRIGGER IF NOT EXISTS properties_purpose_update_guard
       BEFORE UPDATE OF purpose ON properties
-      WHEN NEW.purpose NOT IN ('buy', 'invest')
-      BEGIN SELECT RAISE(ABORT, 'Property purpose must be buy or invest'); END;
+      WHEN NEW.purpose NOT IN ('buy', 'sell', 'invest')
+      BEGIN SELECT RAISE(ABORT, 'Property purpose must be buy, sell or invest'); END;
 
       CREATE TRIGGER IF NOT EXISTS properties_category_insert_guard
       BEFORE INSERT ON properties
@@ -490,6 +603,22 @@ async function migrateSchema() {
     await run("DELETE FROM properties WHERE purpose = 'rent' AND title = ? AND price = ?", [title, price]);
   }
   await exec("UPDATE properties SET purpose = 'buy', featured = 0 WHERE purpose = 'rent'");
+
+  if (!isPostgres) {
+    migrateSqlitePurposeConstraint();
+    // Rebuilding drops triggers with the old table; recreate Sell guards.
+    await exec(`
+      CREATE TRIGGER IF NOT EXISTS properties_purpose_insert_guard
+      BEFORE INSERT ON properties
+      WHEN NEW.purpose NOT IN ('buy', 'sell', 'invest')
+      BEGIN SELECT RAISE(ABORT, 'Property purpose must be buy, sell or invest'); END;
+
+      CREATE TRIGGER IF NOT EXISTS properties_purpose_update_guard
+      BEFORE UPDATE OF purpose ON properties
+      WHEN NEW.purpose NOT IN ('buy', 'sell', 'invest')
+      BEGIN SELECT RAISE(ABORT, 'Property purpose must be buy, sell or invest'); END;
+    `);
+  }
 }
 
 // ---- Seed data (sample/demo listings; replace before business use) ----

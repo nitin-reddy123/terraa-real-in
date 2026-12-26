@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { api, formatPrice, propertyImages, propertyLocation } from '../api';
+import {
+  api, formatPrice, propertyImages, propertyLocation, propertyMapsUrl,
+} from '../api';
 import { useAuth } from '../AuthContext';
 import { useFavouriteIds } from '../useFavourites';
 import SiteVisitForm from '../components/SiteVisitForm';
@@ -19,6 +21,7 @@ export default function PropertyDetail() {
   const { id } = useParams();
   const [property, setProperty] = useState(null);
   const [selectedImage, setSelectedImage] = useState(0);
+  const [brokenImages, setBrokenImages] = useState(() => new Set());
   const [error, setError] = useState('');
   const { user } = useAuth();
   const navigate = useNavigate();
@@ -27,6 +30,7 @@ export default function PropertyDetail() {
 
   useEffect(() => {
     setSelectedImage(0);
+    setBrokenImages(new Set());
     api(`/api/properties/${id}`)
       .then((data) => setProperty(data.property))
       .catch((err) => setError(err.message));
@@ -51,38 +55,68 @@ export default function PropertyDetail() {
   if (!property) return <main className="section"><p className="muted">Loading…</p></main>;
 
   const images = propertyImages(property);
-  const currentImage = images[Math.min(selectedImage, Math.max(images.length - 1, 0))];
+  const workingImages = images.filter((image) => !brokenImages.has(image));
+  const currentImage = workingImages.includes(images[selectedImage])
+    ? images[selectedImage]
+    : workingImages[0];
+  const mapsUrl = propertyMapsUrl(property);
+  const purposeText = property.purpose === 'invest'
+    ? 'For investment'
+    : property.purpose === 'sell'
+      ? 'Sell listing'
+      : 'For sale';
+  function markBroken(image) {
+    setBrokenImages((previous) => new Set(previous).add(image));
+  }
   const squareYards = Number(property.total_square_yards) || 0;
 
   return (
     <main className="section detail">
       <Link to="/properties" className="text-link">← Back to properties</Link>
 
-      {currentImage && (
-        <div className="gallery">
-          <img className="detail-img" src={currentImage} alt={property.title} />
-          {images.length > 1 && (
-            <div className="gallery-thumbs" aria-label="Site images">
-              {images.map((image, index) => (
-                <button
-                  key={`${image}-${index}`}
-                  type="button"
-                  className={index === selectedImage ? 'thumb thumb-on' : 'thumb'}
-                  onClick={() => setSelectedImage(index)}
-                  aria-label={`Show site image ${index + 1}`}
-                >
-                  <img src={image} alt="" loading="lazy" />
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
+      <div className="gallery">
+        {currentImage
+          ? (
+            <img
+              className="detail-img"
+              src={currentImage}
+              alt={property.title}
+              onError={() => markBroken(currentImage)}
+            />
+          )
+          : <div className="detail-img detail-img-empty" aria-hidden="true" />}
+        {workingImages.length > 1 && (
+          <div className="gallery-thumbs" aria-label="Site images">
+            {images.map((image, index) => (brokenImages.has(image) ? null : (
+              <button
+                key={`${image}-${index}`}
+                type="button"
+                className={image === currentImage ? 'thumb thumb-on' : 'thumb'}
+                onClick={() => setSelectedImage(index)}
+                aria-label={`Show site image ${index + 1}`}
+              >
+                <img src={image} alt="" loading="lazy" onError={() => markBroken(image)} />
+              </button>
+            )))}
+          </div>
+        )}
+      </div>
 
       <div className="detail-head">
         <div>
           <p className="card-area">
-            {property.category} · {propertyLocation(property)} · {property.purpose === 'invest' ? 'For investment' : 'For sale'}
+            {property.category} · {mapsUrl ? (
+              <a
+                className="maps-link"
+                href={mapsUrl}
+                target="_blank"
+                rel="noreferrer"
+                aria-label={`Open ${propertyLocation(property)} in Google Maps`}
+                title="Open in Google Maps"
+              >
+                📍 {propertyLocation(property)}
+              </a>
+            ) : propertyLocation(property)} · {purposeText}
           </p>
           <h1 className="page-title">{property.title}</h1>
         </div>
@@ -124,6 +158,19 @@ export default function PropertyDetail() {
           <Fact label="State" value={property.state} />
           <Fact label="City" value={property.city} />
         </dl>
+        {mapsUrl && (
+          <p className="maps-action">
+            <a
+              className="btn btn-quiet"
+              href={mapsUrl}
+              target="_blank"
+              rel="noreferrer"
+              aria-label={`Open ${propertyLocation(property)} in Google Maps`}
+            >
+              📍 Open in Google Maps
+            </a>
+          </p>
+        )}
       </section>
 
       {(property.national_highway_distance || property.service_road_distance

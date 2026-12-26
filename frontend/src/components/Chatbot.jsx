@@ -24,6 +24,7 @@ export default function Chatbot() {
   const [loadingProperties, setLoadingProperties] = useState(false);
   const [propertiesLoaded, setPropertiesLoaded] = useState(false);
   const [context, setContext] = useState({ filters: {}, offset: 0, lastSearch: false });
+  const [brokenImages, setBrokenImages] = useState(() => new Set());
   const messagesRef = useRef(null);
 
   useEffect(() => {
@@ -107,7 +108,7 @@ export default function Chatbot() {
                 {message.properties?.length > 0 && (
                   <div className="chat-properties">
                     {message.properties.map((property) => {
-                      const image = propertyImages(property)[0];
+                      const image = propertyImages(property).find((item) => !brokenImages.has(item));
                       return (
                         <Link
                           key={property.id}
@@ -116,7 +117,16 @@ export default function Chatbot() {
                           onClick={() => setOpen(false)}
                         >
                           {image
-                            ? <img src={image} alt="" loading="lazy" />
+                            ? (
+                              <img
+                                src={image}
+                                alt=""
+                                loading="lazy"
+                                onError={() => setBrokenImages(
+                                  (previous) => new Set(previous).add(image),
+                                )}
+                              />
+                            )
                             : <span className="chat-property-empty" />}
                           <span className="chat-property-body">
                             <strong>{property.title}</strong>

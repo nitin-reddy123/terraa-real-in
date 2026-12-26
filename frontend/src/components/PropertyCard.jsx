@@ -1,11 +1,25 @@
+import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { api, formatPrice, propertyImages } from '../api';
+import {
+  api,
+  formatPrice,
+  propertyImages,
+  propertyMapsUrl,
+  propertyPurposeLabel,
+} from '../api';
 import { useAuth } from '../AuthContext';
 
-// One calm property card: first site image, category, location and price.
+// One calm property card: first working site image, clickable Maps
+// location, category and price. The card itself is not one big link, so
+// the Maps link and favourite button are never nested inside an anchor.
 export default function PropertyCard({ property, isFavourite, onFavouriteChange }) {
   const { user } = useAuth();
   const navigate = useNavigate();
+  const images = propertyImages(property);
+  const imageKey = images.join('|');
+  const [imageIndex, setImageIndex] = useState(0);
+
+  useEffect(() => { setImageIndex(0); }, [property.id, imageKey]);
 
   async function toggleFavourite(e) {
     e.preventDefault();
@@ -26,9 +40,15 @@ export default function PropertyCard({ property, isFavourite, onFavouriteChange 
     }
   }
 
-  const firstImage = propertyImages(property)[0];
+  const currentImage = images[imageIndex];
   const squareYards = Number(property.total_square_yards) || 0;
+  const locationText = [property.location_name || property.area, property.village, property.district]
+    .filter(Boolean)
+    .filter((value, index, all) => all.indexOf(value) === index)
+    .join(', ');
+  const mapsUrl = propertyMapsUrl(property);
   const meta = [
+    propertyPurposeLabel(property),
     property.category,
     property.bedrooms > 0 ? `${property.bedrooms} BHK` : '',
     squareYards > 0 ? `${squareYards.toLocaleString('en-IN')} sq.yd` : '',
@@ -38,12 +58,22 @@ export default function PropertyCard({ property, isFavourite, onFavouriteChange 
   ].filter(Boolean);
 
   return (
-    <Link to={`/properties/${property.id}`} className="card">
+    <article className="card">
       <div className="card-media">
-        {firstImage
-          ? <img src={firstImage} alt={property.title} loading="lazy" />
-          : <div className="card-media-empty" />}
+        <Link to={`/properties/${property.id}`} aria-label={`View ${property.title}`}>
+          {currentImage
+            ? (
+              <img
+                src={currentImage}
+                alt={property.title}
+                loading="lazy"
+                onError={() => setImageIndex((index) => index + 1)}
+              />
+            )
+            : <div className="card-media-empty" aria-hidden="true" />}
+        </Link>
         <button
+          type="button"
           className={`heart ${isFavourite ? 'heart-on' : ''}`}
           onClick={toggleFavourite}
           aria-label={isFavourite ? 'Remove from favourites' : 'Save to favourites'}
@@ -52,16 +82,28 @@ export default function PropertyCard({ property, isFavourite, onFavouriteChange 
         </button>
       </div>
       <div className="card-body">
-        <p className="card-area">
-          {[property.location_name || property.area, property.village, property.district]
-            .filter(Boolean)
-            .filter((value, index, all) => all.indexOf(value) === index)
-            .join(', ')}
-        </p>
-        <h3 className="card-title">{property.title}</h3>
+        {locationText && (
+          <p className="card-area">
+            {mapsUrl ? (
+              <a
+                className="maps-link"
+                href={mapsUrl}
+                target="_blank"
+                rel="noreferrer"
+                aria-label={`Open ${locationText} in Google Maps`}
+                title="Open in Google Maps"
+              >
+                📍 {locationText}
+              </a>
+            ) : locationText}
+          </p>
+        )}
+        <h3 className="card-title">
+          <Link to={`/properties/${property.id}`}>{property.title}</Link>
+        </h3>
         <p className="card-meta">{meta.join(' · ')}</p>
         <p className="card-price">{formatPrice(property)}</p>
       </div>
-    </Link>
+    </article>
   );
 }

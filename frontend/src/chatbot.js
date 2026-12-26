@@ -347,7 +347,11 @@ function parseFilters(query, properties) {
   if (categories.length === 1) filters.category = categories[0];
   if (categories.length > 1) filters.categories = categories;
 
+  const wantsSellListings = /\bsell\b/.test(text)
+    && /\b(show|find|search|list|browse|properties|property|plots?|listings?)\b/.test(text)
+    && !/\b(my|our)\b|\bi want to sell\b|\bsell with\b/.test(text);
   if (/\binvest(?:ment|ing)?\b/.test(text)) filters.purpose = 'invest';
+  else if (wantsSellListings) filters.purpose = 'sell';
   else if (/\bbuy\b|\bpurchase\b|\bfor sale\b/.test(text)) filters.purpose = 'buy';
 
   const facing = FACINGS.find((value) => {
@@ -422,7 +426,7 @@ function describeFilters(filters) {
   const parts = [];
   if (filters.category) parts.push(filters.category);
   if (filters.categories?.length) parts.push(filters.categories.join(' or '));
-  if (filters.purpose) parts.push(filters.purpose === 'invest' ? 'Invest' : 'Buy');
+  if (filters.purpose) parts.push({ buy: 'Buy', sell: 'Sell', invest: 'Invest' }[filters.purpose]);
   if (filters.location) parts.push(`${filters.location.label}: ${filters.location.value}`);
   if (filters.minPrice && filters.maxPrice) {
     parts.push(`between ${formatBudget(filters.minPrice)} and ${formatBudget(filters.maxPrice)}`);
@@ -529,7 +533,10 @@ function infoAnswer(text, user, context) {
     return {
       text: 'To sell with Terraa Real.in, open Sell and share your property location, size, expected price and phone number. The team will review it and contact you. If you are logged in, the enquiry will also appear in your Customer Panel.',
       properties: [],
-      actions: actionsFor(user, [{ label: 'Sell your property', to: '/sell' }]),
+      actions: actionsFor(user, [
+        { label: 'Sell your property', to: '/sell' },
+        { label: 'Browse Sell listings', to: '/properties?purpose=sell' },
+      ]),
       context,
     };
   }
@@ -590,7 +597,7 @@ function infoAnswer(text, user, context) {
 
   if (/\b(how.*search|how.*filter|search filter|filters? work)\b/.test(normalized)) {
     return {
-      text: 'On Properties, filter by Buy/Invest, category, village, mandal, district, venture, road facing, square yards, type, bedrooms and budget. You can also ask me, for example: “East-facing open plots near Tellapur under 1 crore”.',
+      text: 'On Properties, filter by Buy/Sell/Invest, category, village, mandal, district, venture, road facing, square yards, type, bedrooms and budget. You can also ask me, for example: “East-facing open plots near Tellapur under 1 crore”.',
       properties: [],
       actions: actionsFor(user, [{ label: 'Search properties', to: '/properties' }]),
       context,
@@ -609,11 +616,12 @@ function infoAnswer(text, user, context) {
   if (/\b(buy|sell|invest)\b/.test(normalized)
     && /\b(what|how|difference|services?|offer)\b/.test(normalized)) {
     return {
-      text: 'Buy: browse properties for sale. Sell: send your property details through the Sell enquiry. Invest: browse plots, land and properties marked for investment. There is no Rent service.',
+      text: 'Buy: browse properties for sale. Sell: browse Sell listings, or send your own property details through the Sell enquiry. Invest: browse plots, land and properties marked for investment. There is no Rent service.',
       properties: [],
       actions: actionsFor(user, [
         { label: 'Buy', to: '/properties?purpose=buy' },
-        { label: 'Sell', to: '/sell' },
+        { label: 'Sell listings', to: '/properties?purpose=sell' },
+        { label: 'Sell your property', to: '/sell' },
         { label: 'Invest', to: '/properties?purpose=invest' },
       ]),
       context,

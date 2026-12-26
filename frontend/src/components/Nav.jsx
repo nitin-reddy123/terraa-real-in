@@ -16,7 +16,7 @@ export default function Nav() {
       <Logo />
       <nav className="nav-links">
         <NavLink to="/properties?purpose=buy">Buy</NavLink>
-        <NavLink to="/sell">Sell</NavLink>
+        <NavLink to="/properties?purpose=sell">Sell</NavLink>
         <NavLink to="/properties?purpose=invest">Invest</NavLink>
         <NavLink to="/contact">Contact</NavLink>
         {user && user.role !== 'admin' && <NavLink to="/customer-panel">Customer Panel</NavLink>}

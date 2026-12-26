@@ -2,8 +2,8 @@
 //
 // Public list/detail responses never include owner/final negotiable rates.
 // Admin list/detail/create/update responses do, and those routes require
-// an authenticated admin. Sell is an enquiry flow, not a property purpose;
-// property purposes are only "buy" and "invest".
+// an authenticated admin. Property purposes are "buy", "sell" and
+// "invest"; the separate Sell enquiry page remains for owners.
 const express = require('express');
 const db = require('../db');
 const { requireLogin, requireAdmin } = require('../middleware/auth');
@@ -14,9 +14,10 @@ const {
 } = require('../propertySerializer');
 
 const { wrapRouter } = require('../middleware/asyncHandler');
+const { normalizeImageUrl, splitImageValues } = require('../imageUrls');
 
 const router = wrapRouter(express.Router());
-const PURPOSES = ['buy', 'invest'];
+const PURPOSES = ['buy', 'sell', 'invest'];
 const CATEGORIES = ['Open Plots', 'Agricultural Lands', 'Commercial', 'Residential'];
 
 function validationError(message) {
@@ -40,19 +41,15 @@ function cleanNumber(value, label, { integer = false } = {}) {
 
 function cleanImages(body) {
   const rawValues = [];
-  const collect = (value) => {
-    if (Array.isArray(value)) value.forEach(collect);
-    else if (value !== undefined && value !== null && String(value).trim()) {
-      String(value).split(/[\n,]+/).forEach((part) => rawValues.push(part.trim()));
-    }
-  };
+  const collect = (value) => splitImageValues(value, rawValues);
 
   collect(body.image_urls);
   collect(body.images);
   collect(body.image_url);
 
   const images = [];
-  for (const image of rawValues) {
+  for (const rawImage of rawValues) {
+    const image = normalizeImageUrl(rawImage);
     if (!image || images.includes(image)) continue;
     if (image.length > 2048) throw validationError('Each site image URL is too long.');
     const isLocalPath = image.startsWith('/') && !image.startsWith('//');
@@ -75,7 +72,7 @@ function cleanImages(body) {
 function cleanPropertyInput(body = {}) {
   const purpose = cleanText(body.purpose || 'buy', 20).toLowerCase();
   if (!PURPOSES.includes(purpose)) {
-    throw validationError('Purpose must be Buy or Invest. Sell is handled through the Sell enquiry page.');
+    throw validationError('Purpose must be Buy, Sell or Invest.');
   }
 
   const type = cleanText(body.type || '', 80);
@@ -181,7 +178,7 @@ async function listProperties(query, { admin = false } = {}) {
 
   if (purpose) {
     if (!PURPOSES.includes(purpose)) {
-      throw validationError('Purpose must be Buy or Invest.');
+      throw validationError('Purpose must be Buy, Sell or Invest.');
     }
     conditions.push('purpose = ?');
     params.push(purpose);

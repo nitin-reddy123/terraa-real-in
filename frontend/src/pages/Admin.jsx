@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api, formatMoney, formatPrice, PROPERTY_CATEGORIES, propertyImages } from '../api';
+import {
+  api, formatMoney, formatPrice, parseImageInput, PROPERTY_CATEGORIES,
+  PROPERTY_PURPOSES, propertyImages, propertyPurposeLabel,
+} from '../api';
 import { useAuth } from '../AuthContext';
 
 const EMPTY = {
@@ -55,6 +58,7 @@ export default function Admin() {
   const [editingId, setEditingId] = useState(null);
   const [error, setError] = useState('');
   const [status, setStatus] = useState('');
+  const [brokenPreviewImages, setBrokenPreviewImages] = useState(() => new Set());
 
   async function load() {
     const [p, e, v] = await Promise.all([
@@ -104,7 +108,7 @@ export default function Admin() {
     setEditingId(p.id);
     setForm({
       title: p.title || '',
-      purpose: p.purpose === 'invest' ? 'invest' : 'buy',
+      purpose: PROPERTY_PURPOSES.some((item) => item.value === p.purpose) ? p.purpose : 'buy',
       category: p.category || 'Residential',
       type: p.type || 'Apartment',
       area: p.area || '',
@@ -208,6 +212,7 @@ export default function Admin() {
   const totalSquareYards = Number(form.total_square_yards) || 0;
   const ownerTotal = totalSquareYards * (Number(form.owner_rate_per_sq_yard) || 0);
   const finalTotal = totalSquareYards * (Number(form.final_negotiable_rate_per_sq_yard) || 0);
+  const previewImages = parseImageInput(form.image_urls);
   const typeOptions = [...new Set([
     ...(TYPES_BY_CATEGORY[form.category] || []),
     form.type,
@@ -230,8 +235,9 @@ export default function Admin() {
             </label>
             <label>Purpose
               <select value={form.purpose} onChange={(e) => update('purpose', e.target.value)}>
-                <option value="buy">Buy</option>
-                <option value="invest">Invest</option>
+                {PROPERTY_PURPOSES.map((item) => (
+                  <option key={item.value} value={item.value}>{item.label}</option>
+                ))}
               </select>
             </label>
             <label>Public price (₹)
@@ -365,9 +371,35 @@ export default function Admin() {
                 rows={4}
                 value={form.image_urls}
                 onChange={(e) => update('image_urls', e.target.value)}
-                placeholder={'https://example.com/site-1.jpg\nhttps://example.com/site-2.jpg'}
+                placeholder={'https://example.com/site-1.jpg\nhttps://drive.google.com/file/d/FILE_ID/view?usp=sharing'}
               />
             </label>
+            <div className="span-2">
+              <p className="form-help">
+                Google Drive links work too: share each Drive image as
+                {' '}<strong>Anyone with the link</strong>, then paste the share link here.
+                The first image is shown on customer property cards.
+              </p>
+              {previewImages.length > 0 && (
+                <div className="admin-image-preview" aria-label="Site image preview">
+                  {previewImages.map((image, index) => (brokenPreviewImages.has(image) ? (
+                    <div key={`${image}-${index}`} className="admin-preview-broken">
+                      Image {index + 1} could not load. Check the link and Drive sharing.
+                    </div>
+                  ) : (
+                    <img
+                      key={`${image}-${index}`}
+                      src={image}
+                      alt={`Site preview ${index + 1}`}
+                      loading="lazy"
+                      onError={() => setBrokenPreviewImages(
+                        (previous) => new Set(previous).add(image),
+                      )}
+                    />
+                  )))}
+                </div>
+              )}
+            </div>
             <label className="span-2">Site description
               <textarea rows={5} value={form.description} onChange={(e) => update('description', e.target.value)} />
             </label>
@@ -389,7 +421,7 @@ export default function Admin() {
             <div>
               <strong>{p.title}</strong>
               <span className="muted">
-                {' '}· {p.category} · {p.location_name || p.area} · {p.purpose === 'invest' ? 'Invest' : 'Buy'} · {formatPrice(p)}
+                {' '}· {p.category} · {p.location_name || p.area} · {propertyPurposeLabel(p)} · {formatPrice(p)}
                 {p.total_square_yards > 0 ? ` · ${Number(p.total_square_yards).toLocaleString('en-IN')} sq.yd` : ''}
               </span>
             </div>

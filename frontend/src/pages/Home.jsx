@@ -55,6 +55,7 @@ export default function Home() {
         <form className="search" onSubmit={handleSearch}>
           <div className="search-toggle" role="tablist" aria-label="Purpose">
             <button type="button" className={purpose === 'buy' ? 'on' : ''} onClick={() => setPurpose('buy')}>Buy</button>
+            <button type="button" className={purpose === 'sell' ? 'on' : ''} onClick={() => setPurpose('sell')}>Sell</button>
             <button type="button" className={purpose === 'invest' ? 'on' : ''} onClick={() => setPurpose('invest')}>Invest</button>
           </div>
           <input
@@ -103,7 +104,8 @@ export default function Home() {
         </div>
         <div>
           <h3>Sell</h3>
-          <p>Tell us about your property. We will help you price it and find the right buyer.</p>
+          <p>Browse Sell listings, or tell us about your property and we will help you price it and find the right buyer.</p>
+          <Link to="/properties?purpose=sell" className="text-link">Browse Sell listings →</Link>{' '}
           <Link to="/sell" className="text-link">Sell with Terraa Real.in →</Link>
         </div>
         <div>

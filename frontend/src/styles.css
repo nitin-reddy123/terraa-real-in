@@ -634,3 +634,21 @@ main { animation: terraa-page-in 0.55s cubic-bezier(0.22, 1, 0.36, 1) both; }
   .hero-copy .eyebrow, .hero-copy h1, .hero-copy .hero-sub, .hero-copy .search,
   .hero-visual, .hero-photo img, .hero-float-card { transform: none !important; }
 }
+
+/* Clickable Maps locations + image previews/fallbacks */
+.maps-link { color: inherit; text-decoration: none; }
+.maps-link:hover, .maps-link:focus-visible { text-decoration: underline; }
+.card-title a { color: inherit; text-decoration: none; }
+.card-media > a { display: block; width: 100%; height: 100%; }
+.detail-img-empty { background: #e9e2d2; }
+.maps-action { margin: 20px 0 0; }
+.admin-image-preview { display: flex; flex-wrap: wrap; gap: 10px; }
+.admin-image-preview img {
+  width: 160px; aspect-ratio: 4 / 3; object-fit: cover;
+  border-radius: 10px; border: 1px solid var(--line);
+}
+.admin-preview-broken {
+  width: 160px; aspect-ratio: 4 / 3; display: grid; place-items: center;
+  padding: 12px; text-align: center; color: #9c3d2e; font-size: 13px;
+  border: 1px dashed #c9a39a; border-radius: 10px; background: #fdf3f0;
+}

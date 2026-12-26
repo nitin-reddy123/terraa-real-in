@@ -35,7 +35,7 @@ export default function Properties() {
   const { favouriteIds, handleFavouriteChange } = useFavouriteIds();
 
   const rawPurpose = searchParams.get('purpose') || '';
-  const purpose = ['buy', 'invest'].includes(rawPurpose) ? rawPurpose : '';
+  const purpose = ['buy', 'sell', 'invest'].includes(rawPurpose) ? rawPurpose : '';
   const category = searchParams.get('category') || '';
   const q = searchParams.get('q') || '';
   const area = searchParams.get('area') || '';
@@ -80,9 +80,11 @@ export default function Properties() {
   const heading = category
     || (purpose === 'buy'
       ? 'Properties for sale'
-      : purpose === 'invest'
-        ? 'Investment properties'
-        : 'All properties');
+      : purpose === 'sell'
+        ? 'Sell listings'
+        : purpose === 'invest'
+          ? 'Investment properties'
+          : 'All properties');
 
   return (
     <main className="section">
@@ -99,8 +101,9 @@ export default function Properties() {
           onApply={(value) => update('q', value)}
         />
         <select value={purpose} onChange={(e) => update('purpose', e.target.value)} aria-label="Purpose">
-          <option value="">Buy &amp; Invest</option>
+          <option value="">Buy, Sell &amp; Invest</option>
           <option value="buy">Buy</option>
+          <option value="sell">Sell</option>
           <option value="invest">Invest</option>
         </select>
         <select value={category} onChange={(e) => update('category', e.target.value)} aria-label="Category">

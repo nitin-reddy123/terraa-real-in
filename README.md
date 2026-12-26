@@ -9,10 +9,12 @@ Tagline from the logo: **Buy | Sell | Invest**.
 ## What the website can do
 
 - Search by location, village, mandal, district, venture or keyword
-- Filter by Buy or Invest (Sell is an enquiry flow)
+- Filter by Buy, Sell or Invest purpose (the Sell enquiry page also remains for owners)
 - Filter by category: Open Plots, Agricultural Lands, Commercial or Residential
 - Filter by village, mandal, district, venture, road facing, square yards, type, bedrooms and public-price budget
 - Open a property details page with a site-image gallery, plot/location details and road access
+- Click a property location (card or detail page) to open it in Google Maps
+- Paste Google Drive image share links in Admin; they are converted for display (share as “Anyone with the link”)
 - Create an account and log in
 - Customer Panel with profile, favourites, my enquiries and site-visit requests
 - Save favourite properties
@@ -29,12 +31,12 @@ No external or paid API key is needed for this first version.
 
 Admin uses **one combined property form**, not separate pages. Its sections are:
 
-1. **Basic** — title, Buy/Invest purpose, public price, bedrooms, bathrooms, built-up size and featured flag.
+1. **Basic** — title, Buy/Sell/Invest purpose, public price, bedrooms, bathrooms, built-up size and featured flag.
 2. **Category & Plot Details** — Open Plots, Agricultural Lands, Commercial or Residential; type; plot size; total square yards; road facing; road size; venture name.
 3. **Location** — location name, area/locality, village, mandal, district, state and city.
 4. **Road Access** — distance/access notes for National Highway, Service Road, Outer Ring Road and Regional Ring Road (for example `2 km`, `500 m` or `Adjacent`).
 5. **Rates (Admin only)** — owner rate per square yard and final negotiable rate per square yard. Admin also sees calculated totals from total square yards. The public price is not overwritten automatically.
-6. **Images & Description** — multiple site-image URLs, one per line, and the site description. The first image is used on cards; all images appear in the detail gallery.
+6. **Images & Description** — multiple site-image URLs, one per line, with a live preview, and the site description. Google Drive share links (`drive.google.com/file/d/.../view`, `open?id=...`, `uc?id=...`) are automatically converted to displayable image URLs; the Drive file must be shared as “Anyone with the link”. The first working image is used on cards; all working images appear in the detail gallery.
 
 > **Admin-only rates:** `owner_rate_per_sq_yard` and
 > `final_negotiable_rate_per_sq_yard` are removed from public property
@@ -117,13 +119,15 @@ type/area where possible, and an old single `image_url` is copied into the
 multi-image list. Old anonymous enquiries remain anonymous and Admin-visible;
 their status defaults to `new`.
 
-Fresh databases only allow `buy` and `invest` property purposes. For an old
-database, the four exact monthly-priced demo listings from the first seed are
-removed so a monthly amount is not shown as a sale price. Any other legacy
-row using the old purpose is preserved, converted to Buy and unfeatured;
-Admin should review its public price before featuring it. Database triggers
-also prevent inserting or updating a property to the old purpose on migrated
-databases.
+Property purposes are `buy`, `sell` and `invest`. On startup, an existing
+Neon/PostgreSQL database has only its old purpose CHECK constraint replaced
+with the Buy/Sell/Invest constraint, and an existing SQLite database is
+rebuilt in place if its table CHECK predates Sell; rows and related
+favourites/enquiries/site visits are preserved. Rent remains removed: for an
+old database, the four exact monthly-priced demo listings from the first seed
+are removed so a monthly amount is not shown as a sale price. Any other
+legacy rent row is preserved, converted to Buy and unfeatured; Admin should
+review its public price before featuring it.
 
 ### 4. API — how frontend and backend talk
 
@@ -425,7 +429,7 @@ Copy it to `backend/.env` only when you want to change values.
 
 Later optional services may need keys:
 
-- Google Maps — map/location features
+- Google Maps API — embedded maps (clickable location search links need no key)
 - Cloudinary or similar — property image uploads
 - Email service — send enquiry emails
 
@@ -551,9 +555,9 @@ To replace the logo later, replace `frontend/public/terraa-real-logo.jpg` with t
 ## Current limitations
 
 - Sample properties and sample images are for demonstration.
-- Multiple site images are added by URL in Admin (one per line); direct image upload is not included yet.
+- Multiple site images are added by URL in Admin (one per line, Drive share links supported when shared as “Anyone with the link”); direct image upload is not included yet.
 - Contact/Sell messages and site visits are saved in the website; email/SMS notifications are not included yet.
 - The chatbot is rule-based/local, so very complex free-form questions are directed to a Contact enquiry. A paid AI API can be added later.
-- No Google Maps integration yet.
+- Locations open a Google Maps search in a new tab; there is no embedded map or exact pin/coordinate field yet.
 - No payment system.
 - Production data is permanent only when `DATABASE_URL` (Neon PostgreSQL) is set on the host; without it the backend uses a local SQLite file that free hosts can wipe on restart.

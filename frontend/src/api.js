@@ -45,16 +45,79 @@ export const PROPERTY_CATEGORIES = [
   'Residential',
 ];
 
+// Google Drive share links open an HTML preview page, not the image.
+// Convert them to Drive's thumbnail image endpoint (file must be shared
+// as "Anyone with the link") so cards/gallery can display them.
+export function normalizeImageUrl(value) {
+  const url = String(value || '').trim().replace(/^["'[\(]+|["'\]),]+$/g, '');
+  if (!url) return '';
+  let parsed;
+  try { parsed = new URL(url); } catch { return url; }
+  const host = parsed.hostname.toLowerCase();
+  if (!['drive.google.com', 'docs.google.com', 'drive.usercontent.google.com'].includes(host)) return url;
+  const id = parsed.pathname.match(/\/file\/d\/([A-Za-z0-9_-]+)/)?.[1]
+    || parsed.searchParams.get('id');
+  if (!id || !/^[A-Za-z0-9_-]+$/.test(id)) return url;
+  return `https://drive.google.com/thumbnail?id=${encodeURIComponent(id)}&sz=w1600`;
+}
+
+export function parseImageInput(value) {
+  const values = [];
+  const add = (item) => {
+    if (Array.isArray(item)) item.forEach(add);
+    else if (item !== undefined && item !== null && String(item).trim()) {
+      String(item).split(/[\s,]+/).forEach((part) => {
+        const url = normalizeImageUrl(part);
+        if (url && !values.includes(url)) values.push(url);
+      });
+    }
+  };
+  add(value);
+  return values;
+}
+
 export function propertyImages(property) {
   const values = [];
-  const add = (value) => {
-    if (Array.isArray(value)) value.forEach(add);
-    else if (value && !values.includes(value)) values.push(value);
-  };
-  add(property?.images);
-  add(property?.image_urls);
-  add(property?.image_url);
+  [property?.images, property?.image_urls, property?.image_url].forEach((value) => {
+    parseImageInput(value).forEach((url) => {
+      if (!values.includes(url)) values.push(url);
+    });
+  });
   return values;
+}
+
+export const PROPERTY_PURPOSES = [
+  { value: 'buy', label: 'Buy' },
+  { value: 'sell', label: 'Sell' },
+  { value: 'invest', label: 'Invest' },
+];
+
+export function propertyPurposeLabel(property) {
+  return PROPERTY_PURPOSES.find((item) => item.value === property?.purpose)?.label || 'Buy';
+}
+
+export function propertyMapsQuery(property) {
+  return [
+    property?.venture_name,
+    property?.location_name || property?.area,
+    property?.area,
+    property?.village,
+    property?.mandal,
+    property?.district,
+    property?.city,
+    property?.state,
+  ].map((value) => String(value || '').trim()).filter(Boolean)
+    .filter((value, index, all) => all.findIndex(
+      (item) => item.toLowerCase() === value.toLowerCase(),
+    ) === index)
+    .join(', ');
+}
+
+export function propertyMapsUrl(property) {
+  const query = propertyMapsQuery(property);
+  return query
+    ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`
+    : '';
 }
 
 export function propertyLocation(property) {

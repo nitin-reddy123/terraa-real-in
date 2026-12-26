@@ -4,6 +4,8 @@
 // responses are built by explicitly omitting those columns; only the
 // admin serializer includes them.
 
+const { normalizeImageUrl, splitImageValues } = require('./imageUrls');
+
 const ADMIN_ONLY_FIELDS = [
   'owner_rate_per_sq_yard',
   'final_negotiable_rate_per_sq_yard',
@@ -12,7 +14,7 @@ const ADMIN_ONLY_FIELDS = [
 function parseImageUrls(row) {
   const urls = [];
   const add = (value) => {
-    const url = String(value || '').trim();
+    const url = normalizeImageUrl(value);
     if (url && !urls.includes(url)) urls.push(url);
   };
 
@@ -21,10 +23,10 @@ function parseImageUrls(row) {
   } else if (typeof row.image_urls === 'string' && row.image_urls.trim()) {
     try {
       const parsed = JSON.parse(row.image_urls);
-      if (Array.isArray(parsed)) parsed.forEach(add);
-      else add(row.image_urls);
+      if (Array.isArray(parsed)) splitImageValues(parsed).forEach(add);
+      else splitImageValues(row.image_urls).forEach(add);
     } catch {
-      row.image_urls.split(/[\n,]+/).forEach(add);
+      splitImageValues(row.image_urls).forEach(add);
     }
   }
   add(row.image_url);
