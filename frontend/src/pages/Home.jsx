@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api } from '../api';
 import PropertyCard from '../components/PropertyCard';
@@ -9,6 +9,7 @@ export default function Home() {
   const [query, setQuery] = useState('');
   const [purpose, setPurpose] = useState('buy');
   const navigate = useNavigate();
+  const heroRef = useRef(null);
   const { favouriteIds, handleFavouriteChange } = useFavouriteIds();
 
   useEffect(() => {
@@ -16,6 +17,23 @@ export default function Home() {
       .then((data) => setFeatured(data.properties.slice(0, 3)))
       .catch(() => setFeatured([]));
   }, []);
+
+  function handleHeroMove(e) {
+    const hero = heroRef.current;
+    if (!hero || window.matchMedia('(hover: none), (prefers-reduced-motion: reduce)').matches) return;
+    const rect = hero.getBoundingClientRect();
+    const x = ((e.clientX - rect.left) / rect.width - 0.5) * 2;
+    const y = ((e.clientY - rect.top) / rect.height - 0.5) * 2;
+    hero.style.setProperty('--hero-x', x.toFixed(3));
+    hero.style.setProperty('--hero-y', y.toFixed(3));
+  }
+
+  function resetHero() {
+    const hero = heroRef.current;
+    if (!hero) return;
+    hero.style.setProperty('--hero-x', '0');
+    hero.style.setProperty('--hero-y', '0');
+  }
 
   function handleSearch(e) {
     e.preventDefault();
@@ -26,7 +44,8 @@ export default function Home() {
 
   return (
     <main>
-      <section className="hero">
+      <section className="hero hero-3d" ref={heroRef} onMouseMove={handleHeroMove} onMouseLeave={resetHero}>
+        <div className="hero-copy">
         <p className="eyebrow">Buy · Sell · Invest</p>
         <h1>Find the right<br />property for you.</h1>
         <p className="hero-sub">
@@ -46,6 +65,17 @@ export default function Home() {
           />
           <button className="btn btn-primary" type="submit">Search</button>
         </form>
+        </div>
+        <div className="hero-visual" aria-hidden="true">
+          <div className="hero-photo">
+            <img src="https://images.unsplash.com/photo-1500382017468-9049fed747ef?auto=format&fit=crop&w=1200&q=80" alt="" />
+          </div>
+          <div className="hero-float-card">
+            <span>Open Plots</span>
+            <strong>Hyderabad</strong>
+            <small>Buy · Sell · Invest</small>
+          </div>
+        </div>
       </section>
 
       <section className="section">
