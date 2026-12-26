@@ -1,25 +1,42 @@
 # Terraa Real.in — Full-Stack Real Estate Website
 
-A clean, minimal real estate website for **Terraa Real.in, Hyderabad**.
+A clean, minimal real estate website for **Terraa Real.in**.
 
-Tagline from the logo: **Buy | Sell | Invest**. The website also includes **Rent**, as requested.
+Tagline from the logo: **Buy | Sell | Invest**.
 
 > **Important:** The properties shown at first are **sample/demo listings**. They are only for learning and testing. Replace them with real properties from the Admin page before using the website for business.
 
 ## What the website can do
 
-- Search properties by keyword or area
-- Filter by Buy, Rent or Invest
-- Filter by area, property type, bedrooms and budget
-- Open a property details page
+- Search by location, village, mandal, district, venture or keyword
+- Filter by Buy or Invest (Sell is an enquiry flow)
+- Filter by category: Open Plots, Agricultural Lands, Commercial or Residential
+- Filter by village, mandal, district, venture, road facing, square yards, type, bedrooms and public-price budget
+- Open a property details page with a site-image gallery, plot/location details and road access
 - Create an account and log in
 - Save favourite properties
 - Send a contact or Sell enquiry
 - Admin login
-- Admin can add, edit and delete properties
+- Admin can add, edit and delete properties in one combined form
 - Admin can read contact and Sell enquiries
 
 No external or paid API key is needed for this first version.
+
+## Property categories and combined form
+
+Admin uses **one combined property form**, not separate pages. Its sections are:
+
+1. **Basic** — title, Buy/Invest purpose, public price, bedrooms, bathrooms, built-up size and featured flag.
+2. **Category & Plot Details** — Open Plots, Agricultural Lands, Commercial or Residential; type; plot size; total square yards; road facing; road size; venture name.
+3. **Location** — location name, area/locality, village, mandal, district, state and city.
+4. **Road Access** — distance/access notes for National Highway, Service Road, Outer Ring Road and Regional Ring Road (for example `2 km`, `500 m` or `Adjacent`).
+5. **Rates (Admin only)** — owner rate per square yard and final negotiable rate per square yard. Admin also sees calculated totals from total square yards. The public price is not overwritten automatically.
+6. **Images & Description** — multiple site-image URLs, one per line, and the site description. The first image is used on cards; all images appear in the detail gallery.
+
+> **Admin-only rates:** `owner_rate_per_sq_yard` and
+> `final_negotiable_rate_per_sq_yard` are removed from public property
+> list/detail and favourites API responses. They are returned only by
+> protected admin endpoints and admin create/update responses.
 
 ---
 
@@ -47,7 +64,8 @@ The backend is in the `backend` folder.
 
 Examples:
 
-- `GET /api/properties` — get properties
+- `GET /api/properties` — get public properties (admin-only rates removed)
+- `GET /api/properties/admin` — admin-only property list including owner/final rates
 - `POST /api/auth/register` — create an account
 - `POST /api/auth/login` — log in
 - `POST /api/favourites/:propertyId` — save a favourite
@@ -70,6 +88,23 @@ It stores:
 - enquiries
 
 The database file is not uploaded to GitHub because `.gitignore` ignores `*.db` files.
+
+### Existing database migration
+
+On startup, the backend checks `PRAGMA table_info(properties)` and adds any
+missing category, plot, location, road-access, rate and multi-image columns
+with `ALTER TABLE ... ADD COLUMN`. Existing users, properties, favourites
+and enquiries are preserved. Category and location defaults are backfilled
+from the old type/area where possible, and an old single `image_url` is
+copied into the multi-image list.
+
+Fresh databases only allow `buy` and `invest` property purposes. For an old
+database, the four exact monthly-priced demo listings from the first seed are
+removed so a monthly amount is not shown as a sale price. Any other legacy
+row using the old purpose is preserved, converted to Buy and unfeatured;
+Admin should review its public price before featuring it. Database triggers
+also prevent inserting or updating a property to the old purpose on migrated
+databases.
 
 ### 4. API — how frontend and backend talk
 
@@ -114,7 +149,8 @@ tierraa-real-estate/
 │   ├── src/
 │   │   ├── routes/           Auth, properties, favourites, enquiries
 │   │   ├── middleware/       Login/admin protection
-│   │   ├── db.js             SQLite tables and sample data
+│   │   ├── db.js             SQLite tables, migrations and sample data
+│   │   ├── propertySerializer.js  Public/admin property response rules
 │   │   └── server.js         Starts the backend
 │   └── package.json
 ├── .env.example              Example private settings
@@ -253,7 +289,10 @@ The Properties page sends the selected filters to:
 GET /api/properties
 ```
 
-The backend builds a safe SQLite query using the selected purpose, area, type, bedrooms, budget and keyword.
+The backend builds a safe SQLite query using purpose, category, location,
+village, mandal, district, venture, road facing, square yards, type,
+bedrooms, public-price budget and keyword. It never filters publicly by
+owner or final negotiable rates.
 
 ### Register and login
 
@@ -275,7 +314,7 @@ The backend builds a safe SQLite query using the selected purpose, area, type, b
 
 - Contact form: `/contact`
 - Sell form: `/sell`
-- Property enquiry: open a property and click **Enquire about this home**
+- Property enquiry: open a property and click **Enquire about this property**
 
 The message is saved in the `enquiries` table. It does not send an email yet. The admin reads messages on the Admin page.
 
@@ -287,6 +326,11 @@ Admin routes are protected in two steps:
 2. User role must be `admin`.
 
 So even if a normal user opens `/admin`, they cannot add/delete properties or read enquiries through the API.
+
+The Admin page loads `GET /api/properties/admin`, which requires an admin
+token and includes the admin-only rates needed for editing. Public visitors
+and normal logged-in users receive serialized properties without those rate
+fields, including in Favourites.
 
 ---
 
@@ -415,7 +459,7 @@ To replace the logo later, replace `frontend/public/terraa-real-logo.jpg` with t
 ## Current limitations
 
 - Sample properties and sample images are for demonstration.
-- Property images are added by URL in Admin; direct image upload is not included yet.
+- Multiple site images are added by URL in Admin (one per line); direct image upload is not included yet.
 - Contact/Sell messages are saved for Admin; email notification is not included yet.
 - No Google Maps integration yet.
 - No payment system.

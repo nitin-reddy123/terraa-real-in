@@ -20,7 +20,7 @@ export default function Contact({ sellMode = false }) {
       api(`/api/properties/${propertyId}`)
         .then((data) => {
           setProperty(data.property);
-          setForm((f) => ({ ...f, message: `I am interested in "${data.property.title}" (${data.property.area}). ` }));
+          setForm((f) => ({ ...f, message: `I am interested in "${data.property.title}" (${data.property.location_name || data.property.area}). ` }));
         })
         .catch(() => setProperty(null));
     }
@@ -57,7 +57,7 @@ export default function Contact({ sellMode = false }) {
           ? 'Tell us a little about your property and we will help you sell it.'
           : property
             ? `Ask us anything about ${property.title}.`
-            : 'Questions about buying, selling or renting in Hyderabad? Write to us.'}
+            : 'Questions about buying, selling or investing? Write to us.'}
       </p>
       <form className="form" onSubmit={handleSubmit}>
         <label>Name

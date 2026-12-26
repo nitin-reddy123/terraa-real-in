@@ -35,12 +35,42 @@ export async function api(path, options = {}) {
   return data;
 }
 
+export const PROPERTY_CATEGORIES = [
+  'Open Plots',
+  'Agricultural Lands',
+  'Commercial',
+  'Residential',
+];
+
+export function propertyImages(property) {
+  const values = [];
+  const add = (value) => {
+    if (Array.isArray(value)) value.forEach(add);
+    else if (value && !values.includes(value)) values.push(value);
+  };
+  add(property?.images);
+  add(property?.image_urls);
+  add(property?.image_url);
+  return values;
+}
+
+export function propertyLocation(property) {
+  return [
+    property?.location_name || property?.area,
+    property?.village,
+    property?.mandal,
+    property?.district,
+    property?.state,
+  ].filter(Boolean).filter((value, index, all) => all.indexOf(value) === index).join(', ');
+}
+
+export function formatMoney(value) {
+  const amount = Number(value) || 0;
+  if (amount >= 10000000) return `₹${(amount / 10000000).toFixed(2).replace(/\.?0+$/, '')} Cr`;
+  if (amount >= 100000) return `₹${(amount / 100000).toFixed(1).replace(/\.0$/, '')} Lakh`;
+  return `₹${amount.toLocaleString('en-IN')}`;
+}
+
 export function formatPrice(property) {
-  const price = Number(property.price);
-  if (property.purpose === 'rent') {
-    return `₹${price.toLocaleString('en-IN')} / month`;
-  }
-  if (price >= 10000000) return `₹${(price / 10000000).toFixed(2).replace(/\.?0+$/, '')} Cr`;
-  if (price >= 100000) return `₹${(price / 100000).toFixed(1).replace(/\.0$/, '')} Lakh`;
-  return `₹${price.toLocaleString('en-IN')}`;
+  return formatMoney(property?.price);
 }

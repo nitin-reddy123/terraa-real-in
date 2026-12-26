@@ -1,5 +1,5 @@
 {
-  "description": "Terraa Real.in \u2014 a minimal full-stack real estate website for Hyderabad (Buy, Sell, Rent, Invest).",
+  "description": "Terraa Real.in \u2014 a minimal full-stack real estate website for Hyderabad (Buy, Sell, Invest).",
   "devDependencies": {
     "concurrently": "^9.1.0"
   },

@@ -1,12 +1,31 @@
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { api } from '../api';
+import { api, PROPERTY_CATEGORIES } from '../api';
 import PropertyCard from '../components/PropertyCard';
 import { useFavouriteIds } from '../useFavourites';
 
-const AREAS = ['Banjara Hills', 'Jubilee Hills', 'Madhapur', 'Kokapet', 'Gachibowli',
-  'Nanakramguda', 'Tellapur', 'Himayat Nagar', 'Kondapur', 'Financial District'];
-const TYPES = ['Apartment', 'Villa', 'House', 'Plot'];
+const TYPES = [
+  'Apartment', 'Villa', 'House', 'Plot', 'Agricultural Land',
+  'Commercial', 'Office Space', 'Shop', 'Warehouse',
+];
+
+function TextFilter({ label, placeholder, value, onApply }) {
+  return (
+    <input
+      key={`${label}-${value}`}
+      placeholder={placeholder}
+      defaultValue={value}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') onApply(e.target.value.trim());
+      }}
+      onBlur={(e) => {
+        const next = e.target.value.trim();
+        if (next !== value) onApply(next);
+      }}
+      aria-label={label}
+    />
+  );
+}
 
 export default function Properties() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -15,27 +34,42 @@ export default function Properties() {
   const [error, setError] = useState('');
   const { favouriteIds, handleFavouriteChange } = useFavouriteIds();
 
-  const purpose = searchParams.get('purpose') || '';
+  const rawPurpose = searchParams.get('purpose') || '';
+  const purpose = ['buy', 'invest'].includes(rawPurpose) ? rawPurpose : '';
+  const category = searchParams.get('category') || '';
   const q = searchParams.get('q') || '';
   const area = searchParams.get('area') || '';
   const type = searchParams.get('type') || '';
+  const village = searchParams.get('village') || '';
+  const mandal = searchParams.get('mandal') || '';
+  const district = searchParams.get('district') || '';
+  const venture = searchParams.get('venture') || '';
+  const roadFacing = searchParams.get('road_facing') || '';
+  const minSquareYards = searchParams.get('minSquareYards') || '';
   const maxPrice = searchParams.get('maxPrice') || '';
   const bedrooms = searchParams.get('bedrooms') || '';
 
   useEffect(() => {
     setLoading(true);
     const params = new URLSearchParams();
-    if (purpose) params.set('purpose', purpose);
-    if (q) params.set('q', q);
-    if (area) params.set('area', area);
-    if (type) params.set('type', type);
-    if (maxPrice) params.set('maxPrice', maxPrice);
-    if (bedrooms) params.set('bedrooms', bedrooms);
+    const values = {
+      purpose, category, q, area, type, village, mandal, district, venture,
+      road_facing: roadFacing,
+      minSquareYards,
+      maxPrice,
+      bedrooms,
+    };
+    Object.entries(values).forEach(([key, value]) => {
+      if (value) params.set(key, value);
+    });
     api(`/api/properties?${params.toString()}`)
       .then((data) => { setProperties(data.properties); setError(''); })
       .catch((err) => setError(err.message))
       .finally(() => setLoading(false));
-  }, [purpose, q, area, type, maxPrice, bedrooms]);
+  }, [
+    purpose, category, q, area, type, village, mandal, district, venture,
+    roadFacing, minSquareYards, maxPrice, bedrooms,
+  ]);
 
   function update(key, value) {
     const next = new URLSearchParams(searchParams);
@@ -43,33 +77,56 @@ export default function Properties() {
     setSearchParams(next);
   }
 
-  const heading = purpose === 'rent' ? 'Homes for rent' : purpose === 'buy' ? 'Homes for sale' : purpose === 'invest' ? 'Investment properties' : 'All homes';
+  const heading = category
+    || (purpose === 'buy'
+      ? 'Properties for sale'
+      : purpose === 'invest'
+        ? 'Investment properties'
+        : 'All properties');
 
   return (
     <main className="section">
       <h1 className="page-title">{heading}</h1>
-      <p className="page-sub">In Hyderabad{area ? ` · ${area}` : ''}</p>
+      <p className="page-sub">
+        Buy, Sell and Invest{area ? ` · ${area}` : ''}{district ? ` · ${district}` : ''}
+      </p>
 
       <div className="filters">
-        <input
-          placeholder="Search area or keyword"
-          defaultValue={q}
-          onKeyDown={(e) => { if (e.key === 'Enter') update('q', e.target.value.trim()); }}
-          aria-label="Search"
+        <TextFilter
+          label="Search"
+          placeholder="Search location, village, venture or keyword"
+          value={q}
+          onApply={(value) => update('q', value)}
         />
         <select value={purpose} onChange={(e) => update('purpose', e.target.value)} aria-label="Purpose">
-          <option value="">Buy, Rent &amp; Invest</option>
+          <option value="">Buy &amp; Invest</option>
           <option value="buy">Buy</option>
-          <option value="rent">Rent</option>
           <option value="invest">Invest</option>
         </select>
-        <select value={area} onChange={(e) => update('area', e.target.value)} aria-label="Area">
-          <option value="">All areas</option>
-          {AREAS.map((a) => <option key={a} value={a}>{a}</option>)}
+        <select value={category} onChange={(e) => update('category', e.target.value)} aria-label="Category">
+          <option value="">All categories</option>
+          {PROPERTY_CATEGORIES.map((item) => <option key={item} value={item}>{item}</option>)}
+        </select>
+        <TextFilter label="Village" placeholder="Village" value={village} onApply={(value) => update('village', value)} />
+        <TextFilter label="Mandal" placeholder="Mandal" value={mandal} onApply={(value) => update('mandal', value)} />
+        <TextFilter label="District" placeholder="District" value={district} onApply={(value) => update('district', value)} />
+        <TextFilter label="Venture" placeholder="Venture name" value={venture} onApply={(value) => update('venture', value)} />
+        <select value={roadFacing} onChange={(e) => update('road_facing', e.target.value)} aria-label="Road facing">
+          <option value="">Any facing</option>
+          {['East', 'West', 'North', 'South', 'North-East', 'North-West', 'South-East', 'South-West'].map((facing) => (
+            <option key={facing} value={facing}>{facing} facing</option>
+          ))}
         </select>
         <select value={type} onChange={(e) => update('type', e.target.value)} aria-label="Type">
           <option value="">All types</option>
-          {TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
+          {TYPES.map((item) => <option key={item} value={item}>{item}</option>)}
+        </select>
+        <select value={minSquareYards} onChange={(e) => update('minSquareYards', e.target.value)} aria-label="Minimum square yards">
+          <option value="">Any sq.yd</option>
+          <option value="100">100+ sq.yd</option>
+          <option value="200">200+ sq.yd</option>
+          <option value="500">500+ sq.yd</option>
+          <option value="1000">1000+ sq.yd</option>
         </select>
         <select value={bedrooms} onChange={(e) => update('bedrooms', e.target.value)} aria-label="Bedrooms">
           <option value="">Any BHK</option>
@@ -80,27 +137,17 @@ export default function Properties() {
         </select>
         <select value={maxPrice} onChange={(e) => update('maxPrice', e.target.value)} aria-label="Budget">
           <option value="">Any budget</option>
-          {purpose === 'rent' ? (
-            <>
-              <option value="25000">Up to ₹25k / month</option>
-              <option value="45000">Up to ₹45k / month</option>
-              <option value="70000">Up to ₹70k / month</option>
-            </>
-          ) : (
-            <>
-              <option value="10000000">Up to ₹1 Cr</option>
-              <option value="20000000">Up to ₹2 Cr</option>
-              <option value="35000000">Up to ₹3.5 Cr</option>
-              <option value="70000000">Up to ₹7 Cr</option>
-            </>
-          )}
+          <option value="10000000">Up to ₹1 Cr</option>
+          <option value="20000000">Up to ₹2 Cr</option>
+          <option value="35000000">Up to ₹3.5 Cr</option>
+          <option value="70000000">Up to ₹7 Cr</option>
         </select>
       </div>
 
-      {loading && <p className="muted">Loading homes…</p>}
+      {loading && <p className="muted">Loading properties…</p>}
       {error && <p className="error">{error}</p>}
       {!loading && !error && properties.length === 0 && (
-        <p className="muted">No homes match your search yet. Try removing a filter.</p>
+        <p className="muted">No properties match your search yet. Try removing a filter.</p>
       )}
       <div className="grid">
         {properties.map((p) => (

@@ -27,23 +27,22 @@ export default function Home() {
   return (
     <main>
       <section className="hero">
-        <p className="eyebrow">Hyderabad real estate</p>
-        <h1>Find a home that<br />feels like yours.</h1>
+        <p className="eyebrow">Buy · Sell · Invest</p>
+        <h1>Find the right<br />property for you.</h1>
         <p className="hero-sub">
-          Terraa Real.in helps you buy, sell, rent and invest in homes across Hyderabad — calmly,
-          and without the clutter.
+          Terraa Real.in helps you buy, sell and invest in open plots, agricultural lands,
+          commercial and residential properties — calmly, and without the clutter.
         </p>
         <form className="search" onSubmit={handleSearch}>
           <div className="search-toggle" role="tablist" aria-label="Purpose">
             <button type="button" className={purpose === 'buy' ? 'on' : ''} onClick={() => setPurpose('buy')}>Buy</button>
-            <button type="button" className={purpose === 'rent' ? 'on' : ''} onClick={() => setPurpose('rent')}>Rent</button>
             <button type="button" className={purpose === 'invest' ? 'on' : ''} onClick={() => setPurpose('invest')}>Invest</button>
           </div>
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search by area — try Kokapet or Madhapur"
-            aria-label="Search by area"
+            placeholder="Search location, village, mandal or venture"
+            aria-label="Search properties"
           />
           <button className="btn btn-primary" type="submit">Search</button>
         </form>
@@ -51,8 +50,8 @@ export default function Home() {
 
       <section className="section">
         <div className="section-head">
-          <h2>Featured homes</h2>
-          <Link to="/properties" className="text-link">View all homes →</Link>
+          <h2>Featured properties</h2>
+          <Link to="/properties" className="text-link">View all properties →</Link>
         </div>
         <div className="grid">
           {featured.map((p) => (
@@ -69,8 +68,8 @@ export default function Home() {
       <section className="section services">
         <div>
           <h3>Buy</h3>
-          <p>Homes and plots across Hyderabad, with honest details and no pressure.</p>
-          <Link to="/properties?purpose=buy" className="text-link">Browse homes for sale →</Link>
+          <p>Open plots, agricultural lands, commercial and residential properties with clear site details.</p>
+          <Link to="/properties?purpose=buy" className="text-link">Browse properties for sale →</Link>
         </div>
         <div>
           <h3>Sell</h3>
@@ -79,13 +78,8 @@ export default function Home() {
         </div>
         <div>
           <h3>Invest</h3>
-          <p>Plots and rental-ready homes chosen for steady, long-term value.</p>
+          <p>Plots, lands and properties chosen for steady, long-term value.</p>
           <Link to="/properties?purpose=invest" className="text-link">Browse investments →</Link>
-        </div>
-        <div>
-          <h3>Rent</h3>
-          <p>Simple rentals near work, metro and schools — ready to move in.</p>
-          <Link to="/properties?purpose=rent" className="text-link">Browse rentals →</Link>
         </div>
       </section>
     </main>

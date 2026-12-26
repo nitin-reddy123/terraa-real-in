@@ -28,7 +28,7 @@ export default function App() {
       <footer className="footer">
         <Logo />
         <p className="footer-tagline">BUY&nbsp;&nbsp;|&nbsp;&nbsp;SELL&nbsp;&nbsp;|&nbsp;&nbsp;INVEST</p>
-        <p className="muted">Homes in Hyderabad — buy, sell and rent.</p>
+        <p className="muted">Open plots, agricultural lands, commercial and residential properties — Buy, Sell, Invest.</p>
         <p className="muted small">Sample listings shown for demonstration.</p>
       </footer>
     </div>

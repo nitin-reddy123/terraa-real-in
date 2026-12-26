@@ -2,6 +2,7 @@
 const express = require('express');
 const db = require('../db');
 const { requireLogin } = require('../middleware/auth');
+const { serializePublicProperty } = require('../propertySerializer');
 
 const router = express.Router();
 router.use(requireLogin);
@@ -13,7 +14,8 @@ router.get('/', (req, res) => {
     WHERE f.user_id = ?
     ORDER BY f.created_at DESC
   `).all(req.user.id);
-  res.json({ properties: rows });
+  // Favourites are a normal-user response, so admin-only rates are removed.
+  res.json({ properties: rows.map(serializePublicProperty) });
 });
 
 router.post('/:propertyId', (req, res) => {

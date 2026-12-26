@@ -16,7 +16,6 @@ export default function Nav() {
       <Logo />
       <nav className="nav-links">
         <NavLink to="/properties?purpose=buy">Buy</NavLink>
-        <NavLink to="/properties?purpose=rent">Rent</NavLink>
         <NavLink to="/sell">Sell</NavLink>
         <NavLink to="/properties?purpose=invest">Invest</NavLink>
         <NavLink to="/contact">Contact</NavLink>
