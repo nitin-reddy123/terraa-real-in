@@ -416,18 +416,6 @@ main { animation: terraa-page-in 0.55s cubic-bezier(0.22, 1, 0.36, 1) both; }
 .grid > .card:nth-child(5) { animation-delay: 0.28s; }
 .grid > .card:nth-child(6) { animation-delay: 0.35s; }
 
-.cursor-glow {
-  position: fixed; left: 0; top: 0; z-index: 40;
-  width: 150px; height: 150px; border-radius: 50%;
-  pointer-events: none; opacity: 0;
-  background: radial-gradient(circle, rgba(76, 154, 42, 0.2) 0%, rgba(76, 154, 42, 0.09) 38%, rgba(76, 154, 42, 0) 72%);
-  mix-blend-mode: multiply;
-  transition: opacity 0.35s ease, width 0.3s ease, height 0.3s ease;
-  will-change: transform, opacity;
-}
-.cursor-glow-visible { opacity: 1; }
-.cursor-glow-active { width: 210px; height: 210px; }
-
 .btn, .chatbot-button, .chatbot-form button, .search-toggle button,
 .panel-tab, .chat-action, .chat-suggestion, .thumb, .heart {
   position: relative;
@@ -530,7 +518,6 @@ main { animation: terraa-page-in 0.55s cubic-bezier(0.22, 1, 0.36, 1) both; }
 .chatbot-close:hover { transform: rotate(90deg) scale(1.08); opacity: 0.85; }
 
 @media (hover: none), (pointer: coarse) {
-  .cursor-glow { display: none; }
   .card:hover, .stat-card:hover, .panel-list-item:hover, .chat-property:hover,
   .btn:hover:not(:disabled), .chatbot-button:hover { transform: none; }
 }
@@ -542,5 +529,4 @@ main { animation: terraa-page-in 0.55s cubic-bezier(0.22, 1, 0.36, 1) both; }
     scroll-behavior: auto !important;
     transition-duration: 0.01ms !important;
   }
-  .cursor-glow { display: none; }
 }
