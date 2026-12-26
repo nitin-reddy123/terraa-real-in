@@ -1,19 +1,32 @@
 import { useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { api } from '../api';
+import { useAuth } from '../AuthContext';
 
 // Used for both /contact and /sell (sell passes a prefilled message).
 export default function Contact({ sellMode = false }) {
   const [searchParams] = useSearchParams();
+  const { user } = useAuth();
   const propertyId = searchParams.get('property');
   const [property, setProperty] = useState(null);
   const [form, setForm] = useState({
-    name: '', email: '', phone: '',
+    name: user?.name || '', email: user?.email || '', phone: user?.phone || '',
     message: sellMode ? 'I would like to sell my property with Terraa Real.in. ' : '',
   });
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (user) {
+      setForm((f) => ({
+        ...f,
+        name: f.name || user.name || '',
+        email: f.email || user.email || '',
+        phone: f.phone || user.phone || '',
+      }));
+    }
+  }, [user]);
 
   useEffect(() => {
     if (propertyId) {
@@ -41,7 +54,12 @@ export default function Contact({ sellMode = false }) {
         body: JSON.stringify({ ...form, property_id: propertyId || null }),
       });
       setStatus('Thank you. Your message has been saved — Terraa Real.in will get back to you soon.');
-      setForm({ name: '', email: '', phone: '', message: '' });
+      setForm({
+        name: user?.name || '',
+        email: user?.email || '',
+        phone: user?.phone || '',
+        message: '',
+      });
     } catch (err) {
       setError(err.message);
     } finally {
@@ -73,7 +91,14 @@ export default function Contact({ sellMode = false }) {
           <textarea required rows={5} value={form.message} onChange={(e) => update('message', e.target.value)} />
         </label>
         {error && <p className="error">{error}</p>}
-        {status && <p className="success">{status}</p>}
+        {status && (
+          <p className="success">
+            {status}
+            {user && user.role !== 'admin' && (
+              <> <Link className="text-link" to="/customer-panel#enquiries">View in Customer Panel</Link></>
+            )}
+          </p>
+        )}
         <button className="btn btn-primary btn-block" disabled={busy}>
           {busy ? 'Sending…' : 'Send message'}
         </button>

@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api, formatPrice, propertyImages, propertyLocation } from '../api';
 import { useAuth } from '../AuthContext';
 import { useFavouriteIds } from '../useFavourites';
+import SiteVisitForm from '../components/SiteVisitForm';
 
 function Fact({ label, value }) {
   if (value === '' || value === null || value === undefined || value === 0) return null;
@@ -144,6 +145,12 @@ export default function PropertyDetail() {
           <p className="detail-desc">{property.description}</p>
         </section>
       )}
+
+      <section className="detail-section site-visit-section">
+        <h2>Request a site visit</h2>
+        <p className="muted">Choose a preferred date and time. Terraa Real.in will confirm your visit.</p>
+        <SiteVisitForm fixedProperty={property} compact />
+      </section>
 
       <div className="detail-actions">
         <Link className="btn btn-primary" to={`/contact?property=${property.id}`}>

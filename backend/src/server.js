@@ -16,6 +16,7 @@ app.use('/api/auth', require('./routes/auth'));
 app.use('/api/properties', require('./routes/properties'));
 app.use('/api/favourites', require('./routes/favourites'));
 app.use('/api/enquiries', require('./routes/enquiries'));
+app.use('/api/site-visits', require('./routes/siteVisits'));
 
 // Serve the built frontend when it exists (production mode).
 const frontendDist = path.join(__dirname, '..', '..', 'frontend', 'dist');

@@ -20,6 +20,7 @@ db.exec(`
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
     email TEXT NOT NULL UNIQUE,
+    phone TEXT NOT NULL DEFAULT '',
     password_hash TEXT NOT NULL,
     role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'admin')),
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -70,12 +71,28 @@ db.exec(`
 
   CREATE TABLE IF NOT EXISTS enquiries (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
     name TEXT NOT NULL,
     email TEXT NOT NULL,
     phone TEXT NOT NULL DEFAULT '',
     message TEXT NOT NULL,
     property_id INTEGER REFERENCES properties(id) ON DELETE SET NULL,
+    status TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'contacted', 'closed')),
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS site_visits (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    property_id INTEGER NOT NULL REFERENCES properties(id) ON DELETE CASCADE,
+    preferred_date TEXT NOT NULL,
+    preferred_time TEXT NOT NULL,
+    phone TEXT NOT NULL,
+    notes TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending'
+      CHECK (status IN ('pending', 'confirmed', 'completed', 'cancelled')),
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
 `);
 
@@ -111,6 +128,74 @@ for (const [column, definition] of Object.entries(propertyColumnMigrations)) {
     db.exec(`ALTER TABLE properties ADD COLUMN ${column} ${definition}`);
   }
 }
+
+// Customer-panel migrations. These are additive only: profile phone,
+// enquiry ownership/status and the site-visits table can be added to a
+// deployed database without deleting or rewriting existing rows.
+function addMissingColumns(table, migrations) {
+  const existing = new Set(
+    db.prepare(`PRAGMA table_info(${table})`).all().map((column) => column.name),
+  );
+  for (const [column, definition] of Object.entries(migrations)) {
+    if (!existing.has(column)) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    }
+  }
+}
+
+addMissingColumns('users', {
+  phone: "TEXT NOT NULL DEFAULT ''",
+});
+addMissingColumns('enquiries', {
+  user_id: 'INTEGER REFERENCES users(id) ON DELETE SET NULL',
+  status: "TEXT NOT NULL DEFAULT 'new'",
+});
+db.exec(`
+  CREATE TABLE IF NOT EXISTS site_visits (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    property_id INTEGER NOT NULL REFERENCES properties(id) ON DELETE CASCADE,
+    preferred_date TEXT NOT NULL,
+    preferred_time TEXT NOT NULL,
+    phone TEXT NOT NULL,
+    notes TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending'
+      CHECK (status IN ('pending', 'confirmed', 'completed', 'cancelled')),
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS enquiries_user_id_idx ON enquiries(user_id);
+  CREATE INDEX IF NOT EXISTS site_visits_user_id_idx ON site_visits(user_id);
+  CREATE INDEX IF NOT EXISTS site_visits_property_id_idx ON site_visits(property_id);
+
+  CREATE TRIGGER IF NOT EXISTS enquiries_status_insert_guard
+  BEFORE INSERT ON enquiries
+  WHEN NEW.status NOT IN ('new', 'contacted', 'closed')
+  BEGIN
+    SELECT RAISE(ABORT, 'Invalid enquiry status');
+  END;
+
+  CREATE TRIGGER IF NOT EXISTS enquiries_status_update_guard
+  BEFORE UPDATE OF status ON enquiries
+  WHEN NEW.status NOT IN ('new', 'contacted', 'closed')
+  BEGIN
+    SELECT RAISE(ABORT, 'Invalid enquiry status');
+  END;
+
+  CREATE TRIGGER IF NOT EXISTS site_visits_status_insert_guard
+  BEFORE INSERT ON site_visits
+  WHEN NEW.status NOT IN ('pending', 'confirmed', 'completed', 'cancelled')
+  BEGIN
+    SELECT RAISE(ABORT, 'Invalid site visit status');
+  END;
+
+  CREATE TRIGGER IF NOT EXISTS site_visits_status_update_guard
+  BEFORE UPDATE OF status ON site_visits
+  WHEN NEW.status NOT IN ('pending', 'confirmed', 'completed', 'cancelled')
+  BEGIN
+    SELECT RAISE(ABORT, 'Invalid site visit status');
+  END;
+`);
 
 // Backfill useful defaults without overwriting values an admin entered.
 // Category inference runs only when that column has just been added, so a

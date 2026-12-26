@@ -19,7 +19,7 @@ export default function Nav() {
         <NavLink to="/sell">Sell</NavLink>
         <NavLink to="/properties?purpose=invest">Invest</NavLink>
         <NavLink to="/contact">Contact</NavLink>
-        {user && <NavLink to="/favourites">Favourites</NavLink>}
+        {user && user.role !== 'admin' && <NavLink to="/customer-panel">Customer Panel</NavLink>}
         {user?.role === 'admin' && <NavLink to="/admin">Admin</NavLink>}
       </nav>
       <div className="nav-actions">

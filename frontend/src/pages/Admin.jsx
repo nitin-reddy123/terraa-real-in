@@ -50,19 +50,22 @@ export default function Admin() {
   const { user } = useAuth();
   const [properties, setProperties] = useState([]);
   const [enquiries, setEnquiries] = useState([]);
+  const [siteVisits, setSiteVisits] = useState([]);
   const [form, setForm] = useState(EMPTY);
   const [editingId, setEditingId] = useState(null);
   const [error, setError] = useState('');
   const [status, setStatus] = useState('');
 
   async function load() {
-    const [p, e] = await Promise.all([
+    const [p, e, v] = await Promise.all([
       // Protected admin endpoint: includes owner/final negotiable rates.
       api('/api/properties/admin'),
       api('/api/enquiries'),
+      api('/api/site-visits'),
     ]);
     setProperties(p.properties);
     setEnquiries(e.enquiries);
+    setSiteVisits(v.site_visits);
   }
 
   useEffect(() => {
@@ -168,6 +171,40 @@ export default function Admin() {
     }
   }
 
+  async function updateEnquiryStatus(enquiry, status) {
+    setError('');
+    setStatus('');
+    try {
+      const data = await api(`/api/enquiries/${enquiry.id}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      });
+      setEnquiries((current) => current.map((item) => (
+        item.id === enquiry.id ? data.enquiry : item
+      )));
+      setStatus('Enquiry status updated.');
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  async function updateSiteVisitStatus(visit, status) {
+    setError('');
+    setStatus('');
+    try {
+      const data = await api(`/api/site-visits/${visit.id}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      });
+      setSiteVisits((current) => current.map((item) => (
+        item.id === visit.id ? data.site_visit : item
+      )));
+      setStatus('Site visit status updated.');
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
   const totalSquareYards = Number(form.total_square_yards) || 0;
   const ownerTotal = totalSquareYards * (Number(form.owner_rate_per_sq_yard) || 0);
   const finalTotal = totalSquareYards * (Number(form.final_negotiable_rate_per_sq_yard) || 0);
@@ -179,7 +216,7 @@ export default function Admin() {
   return (
     <main className="section">
       <h1 className="page-title">Admin</h1>
-      <p className="page-sub">Add, edit or remove properties, and read enquiries.</p>
+      <p className="page-sub">Add, edit or remove properties, manage enquiries and confirm site visits.</p>
       {error && <p className="error">{error}</p>}
       {status && <p className="success">{status}</p>}
 
@@ -369,10 +406,76 @@ export default function Admin() {
       <div className="admin-list">
         {enquiries.map((e) => (
           <div key={e.id} className="enquiry">
-            <p><strong>{e.name}</strong> <span className="muted">· {e.email}{e.phone ? ` · ${e.phone}` : ''}</span></p>
-            {e.property_title && <p className="muted">About: {e.property_title} ({e.property_area})</p>}
+            <div className="panel-list-head">
+              <p>
+                <strong>{e.customer_name || e.name}</strong>{' '}
+                <span className="muted">
+                  · {e.customer_email || e.email}
+                  {(e.phone || e.customer_phone) ? ` · ${e.phone || e.customer_phone}` : ''}
+                  {e.user_id ? ' · Customer account' : ' · Anonymous'}
+                </span>
+              </p>
+              <span className={`status-badge status-${e.status || 'new'}`}>{e.status || 'new'}</span>
+            </div>
+            {e.property_title && (
+              <p className="muted">
+                About: {e.property_title} ({e.property_location_name || e.property_area})
+              </p>
+            )}
             <p>{e.message}</p>
-            <p className="muted small">{e.created_at} UTC</p>
+            <div className="admin-status-row">
+              <p className="muted small">{e.created_at} UTC</p>
+              <label>Status
+                <select
+                  value={e.status || 'new'}
+                  onChange={(event) => updateEnquiryStatus(e, event.target.value)}
+                >
+                  <option value="new">New</option>
+                  <option value="contacted">Contacted</option>
+                  <option value="closed">Closed</option>
+                </select>
+              </label>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <h2 className="admin-heading">Site visit requests ({siteVisits.length})</h2>
+      {siteVisits.length === 0 && <p className="muted">No site visit requests yet.</p>}
+      <div className="admin-list">
+        {siteVisits.map((visit) => (
+          <div key={visit.id} className="enquiry">
+            <div className="panel-list-head">
+              <p>
+                <strong>{visit.customer_name}</strong>{' '}
+                <span className="muted">· {visit.customer_email} · {visit.phone}</span>
+              </p>
+              <span className={`status-badge status-${visit.status}`}>{visit.status}</span>
+            </div>
+            <p>
+              <strong>{visit.property_title}</strong>{' '}
+              <span className="muted">
+                ({visit.property_location_name || visit.property_area})
+              </span>
+            </p>
+            <p>
+              Preferred: <strong>{visit.preferred_date}</strong> at {visit.preferred_time}
+            </p>
+            {visit.notes && <p>{visit.notes}</p>}
+            <div className="admin-status-row">
+              <p className="muted small">Requested {visit.created_at} UTC</p>
+              <label>Status
+                <select
+                  value={visit.status}
+                  onChange={(event) => updateSiteVisitStatus(visit, event.target.value)}
+                >
+                  <option value="pending">Pending</option>
+                  <option value="confirmed">Confirmed</option>
+                  <option value="completed">Completed</option>
+                  <option value="cancelled">Cancelled</option>
+                </select>
+              </label>
+            </div>
           </div>
         ))}
       </div>

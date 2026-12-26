@@ -16,14 +16,19 @@ export function AuthProvider({ children }) {
     return data.user;
   }
 
-  async function register(name, email, password) {
+  async function register(name, email, password, phone = '') {
     const data = await api('/api/auth/register', {
       method: 'POST',
-      body: JSON.stringify({ name, email, password }),
+      body: JSON.stringify({ name, email, password, phone }),
     });
     authStore.save(data.token, data.user);
     setUser(data.user);
     return data.user;
+  }
+
+  function updateUser(nextUser) {
+    authStore.saveUser(nextUser);
+    setUser(nextUser);
   }
 
   function logout() {
@@ -32,7 +37,7 @@ export function AuthProvider({ children }) {
   }
 
   return (
-    <AuthContext.Provider value={{ user, login, register, logout }}>
+    <AuthContext.Provider value={{ user, login, register, updateUser, logout }}>
       {children}
     </AuthContext.Provider>
   );

@@ -17,7 +17,7 @@ export default function Register() {
     setError('');
     try {
       await register(name, email, password);
-      navigate('/properties');
+      navigate('/customer-panel');
     } catch (err) {
       setError(err.message);
     } finally {
@@ -28,7 +28,7 @@ export default function Register() {
   return (
     <main className="section narrow">
       <h1 className="page-title">Create your account</h1>
-      <p className="page-sub">Save homes you like and pick up where you left off.</p>
+      <p className="page-sub">Save properties, track enquiries and request site visits.</p>
       <form className="form" onSubmit={handleSubmit}>
         <label>Name
           <input required value={name} onChange={(e) => setName(e.target.value)} />

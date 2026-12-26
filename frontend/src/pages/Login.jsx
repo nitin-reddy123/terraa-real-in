@@ -16,7 +16,7 @@ export default function Login() {
     setError('');
     try {
       const user = await login(email, password);
-      navigate(user.role === 'admin' ? '/admin' : '/favourites');
+      navigate(user.role === 'admin' ? '/admin' : '/customer-panel');
     } catch (err) {
       setError(err.message);
     } finally {
@@ -27,7 +27,7 @@ export default function Login() {
   return (
     <main className="section narrow">
       <h1 className="page-title">Welcome back</h1>
-      <p className="page-sub">Log in to see your saved homes.</p>
+      <p className="page-sub">Log in to open your Customer Panel.</p>
       <form className="form" onSubmit={handleSubmit}>
         <label>Email
           <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} />

@@ -14,11 +14,14 @@ Tagline from the logo: **Buy | Sell | Invest**.
 - Filter by village, mandal, district, venture, road facing, square yards, type, bedrooms and public-price budget
 - Open a property details page with a site-image gallery, plot/location details and road access
 - Create an account and log in
+- Customer Panel with profile, favourites, my enquiries and site-visit requests
 - Save favourite properties
-- Send a contact or Sell enquiry
+- Send a contact or Sell enquiry; logged-in enquiries appear in the Customer Panel
+- Request a site visit from a property page or the Customer Panel
+- Floating Terraa Assistant chatbot for common questions and property searches
 - Admin login
 - Admin can add, edit and delete properties in one combined form
-- Admin can read contact and Sell enquiries
+- Admin can manage enquiry and site-visit statuses
 
 No external or paid API key is needed for this first version.
 
@@ -69,7 +72,15 @@ Examples:
 - `POST /api/auth/register` — create an account
 - `POST /api/auth/login` — log in
 - `POST /api/favourites/:propertyId` — save a favourite
-- `POST /api/enquiries` — save a contact/Sell message
+- `PUT /api/auth/profile` — customer updates name/phone (email is read-only)
+- `POST /api/auth/change-password` — change password after checking the current one
+- `POST /api/enquiries` — save a contact/Sell message; a logged-in customer is attached from the token
+- `GET /api/enquiries/mine` — only the logged-in customer's enquiries
+- `PATCH /api/enquiries/:id/status` — Admin sets `new`, `contacted` or `closed`
+- `POST /api/site-visits` — customer requests a site visit
+- `GET /api/site-visits/mine` — only the logged-in customer's site visits
+- `PATCH /api/site-visits/:id/cancel` — customer cancels a pending/confirmed visit
+- `GET /api/site-visits` and `PATCH /api/site-visits/:id/status` — Admin list/status
 - `POST /api/properties` — admin adds a property
 
 ### 3. Database — where information is stored
@@ -82,21 +93,25 @@ backend/terraa.db
 
 It stores:
 
-- users
+- users (including customer phone)
 - properties
 - favourites
-- enquiries
+- enquiries (including optional customer ownership and status)
+- site_visits
 
 The database file is not uploaded to GitHub because `.gitignore` ignores `*.db` files.
 
 ### Existing database migration
 
-On startup, the backend checks `PRAGMA table_info(properties)` and adds any
-missing category, plot, location, road-access, rate and multi-image columns
-with `ALTER TABLE ... ADD COLUMN`. Existing users, properties, favourites
-and enquiries are preserved. Category and location defaults are backfilled
-from the old type/area where possible, and an old single `image_url` is
-copied into the multi-image list.
+On startup, the backend checks `PRAGMA table_info(...)` and adds any missing
+property category/plot/location/road-access/rate/multi-image columns, the
+customer `users.phone` column, and enquiry `user_id`/`status` columns with
+`ALTER TABLE ... ADD COLUMN`. It also creates the `site_visits` table and
+indexes if missing. Existing users, properties, favourites and enquiries are
+preserved. Category and location defaults are backfilled from the old
+type/area where possible, and an old single `image_url` is copied into the
+multi-image list. Old anonymous enquiries remain anonymous and Admin-visible;
+their status defaults to `new`.
 
 Fresh databases only allow `buy` and `invest` property purposes. For an old
 database, the four exact monthly-priced demo listings from the first seed are
@@ -124,8 +139,12 @@ Example flow when searching:
 - Passwords are **hashed with bcrypt** before saving. The real password is not stored.
 - After login, the backend gives the browser a **JWT token**.
 - The frontend sends that token with protected requests.
-- Normal users can save favourites.
-- Only users with the `admin` role can add/edit/delete properties and read enquiries.
+- Normal customers can use the Customer Panel, save favourites, see only
+  their own enquiries/site visits, and cancel their own pending/confirmed visits.
+- Customer ownership always comes from the verified login token, never from a
+  `user_id` sent by the browser.
+- Only users with the `admin` role can add/edit/delete properties, read all
+  enquiries/site visits, and update their statuses.
 
 ---
 
@@ -137,9 +156,10 @@ tierraa-real-estate/
 │   ├── public/
 │   │   └── terraa-real-logo.jpg
 │   ├── src/
-│   │   ├── components/       Logo, navigation, property card
-│   │   ├── pages/            Home, Properties, Login, Admin, etc.
+│   │   ├── components/       Logo, navigation, cards, chatbot, site-visit form
+│   │   ├── pages/            Home, Properties, Customer Panel, Admin, etc.
 │   │   ├── api.js            Talks to backend API
+│   │   ├── chatbot.js        Rule-based assistant/search parsing
 │   │   ├── AuthContext.jsx   Login state
 │   │   └── styles.css        Minimal design and colours
 │   ├── index.html
@@ -147,7 +167,7 @@ tierraa-real-estate/
 │   └── vite.config.js
 ├── backend/                  Node.js + Express API
 │   ├── src/
-│   │   ├── routes/           Auth, properties, favourites, enquiries
+│   │   ├── routes/           Auth, properties, favourites, enquiries, site visits
 │   │   ├── middleware/       Login/admin protection
 │   │   ├── db.js             SQLite tables, migrations and sample data
 │   │   ├── propertySerializer.js  Public/admin property response rules
@@ -262,7 +282,8 @@ From Admin you can:
 - add a property
 - edit a property
 - delete a property
-- read enquiries
+- read all enquiries and set each status to New, Contacted or Closed
+- read site-visit requests and set Pending, Confirmed, Completed or Cancelled
 
 ### Change the admin password before real use
 
@@ -303,12 +324,25 @@ owner or final negotiable rates.
 5. Frontend stores the token in browser `localStorage`.
 6. Protected requests send `Authorization: Bearer <token>`.
 
+### Customer Panel
+
+Normal customer login opens `/customer-panel`. It contains:
+
+- **Overview** — favourite, enquiry and upcoming site-visit counts
+- **Profile** — edit name and phone; email is read-only; change password with
+  the current password
+- **Favourites** — saved public properties; remove a favourite or open details
+- **My Enquiries** — only enquiries attached to that customer, with status
+- **Site Visits** — request a visit and track/cancel pending or confirmed visits
+
+The old `/favourites` link redirects to the Customer Panel favourites tab.
+
 ### Favourites
 
 - A logged-in user clicks the heart on a property.
 - Frontend calls the favourites API.
 - Backend saves the user ID + property ID in SQLite.
-- The Favourites page loads only that user's saved properties.
+- Customer Panel loads only that user's saved properties, without Admin rates.
 
 ### Contact and Sell enquiries
 
@@ -316,7 +350,41 @@ owner or final negotiable rates.
 - Sell form: `/sell`
 - Property enquiry: open a property and click **Enquire about this property**
 
-The message is saved in the `enquiries` table. It does not send an email yet. The admin reads messages on the Admin page.
+Anonymous enquiries still work. When a customer is logged in, the backend
+attaches the enquiry to that customer from the verified token; the browser
+cannot choose another customer's ID. Admin sees anonymous and customer
+enquiries together and can set `new`, `contacted` or `closed`. The customer
+sees the updated status in My Enquiries. No email/SMS notification is sent yet.
+
+### Site visit requests
+
+Customers can request a visit from a property page or Customer Panel →
+Site Visits. They choose property, preferred date/time, phone and optional
+notes. The backend checks that the property exists, the date is valid and not
+in the past, the time is valid, and a phone number is present. Statuses are
+`pending`, `confirmed`, `completed` and `cancelled`. Customers can cancel
+only their own pending/confirmed requests; Admin can update every request.
+No email/SMS confirmation is sent yet.
+
+### Terraa Assistant chatbot
+
+The floating **Chat with Terraa** button is rule-based and local. It needs no
+paid or external API key. It answers common Buy/Sell/Invest, category,
+search/filter, favourites, enquiry, site-visit, contact and Customer Panel
+versus Admin questions.
+
+It also parses property searches from the current public API data, including
+category synonyms, location/village/mandal/district/venture partial or fuzzy
+matching, budgets such as `50 lakh`, `50L`, `1 crore`, `1cr` and ranges,
+square-yard ranges, road facing, road size, bedrooms and road-access
+follow-ups such as “near ORR”. It keeps short conversation context for
+follow-ups such as “only east facing”, “under 80 lakh” and “show more”.
+It states the filters understood and the exact-match count. If there is no
+exact match, it says so and labels any results as closest alternatives.
+It asks a clarifying question for ambiguous requests such as “land” or a
+budget without lakh/crore. It only uses public property fields and never
+shows owner/final negotiable rates. A paid AI API can be added later for
+smarter free-form answers, but is not required now.
 
 ### Admin
 
@@ -460,7 +528,8 @@ To replace the logo later, replace `frontend/public/terraa-real-logo.jpg` with t
 
 - Sample properties and sample images are for demonstration.
 - Multiple site images are added by URL in Admin (one per line); direct image upload is not included yet.
-- Contact/Sell messages are saved for Admin; email notification is not included yet.
+- Contact/Sell messages and site visits are saved in the website; email/SMS notifications are not included yet.
+- The chatbot is rule-based/local, so very complex free-form questions are directed to a Contact enquiry. A paid AI API can be added later.
 - No Google Maps integration yet.
 - No payment system.
 - SQLite should be replaced with a cloud database before serious public deployment.
