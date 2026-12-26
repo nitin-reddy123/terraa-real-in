@@ -4,7 +4,9 @@ const express = require('express');
 const db = require('../db');
 const { requireLogin, requireAdmin } = require('../middleware/auth');
 
-const router = express.Router();
+const { wrapRouter } = require('../middleware/asyncHandler');
+
+const router = wrapRouter(express.Router());
 const VISIT_STATUSES = ['pending', 'confirmed', 'completed', 'cancelled'];
 
 const visitSelect = `
@@ -48,18 +50,18 @@ function isValidPhone(phone) {
   return digits.length >= 7 && digits.length <= 15 && /^[+\d][\d\s()-]*$/.test(phone);
 }
 
-router.post('/', requireLogin, requireCustomer, (req, res) => {
+router.post('/', requireLogin, requireCustomer, async (req, res) => {
   const propertyId = Number(req.body?.property_id);
   const preferredDate = String(req.body?.preferred_date || '').trim();
   const preferredTime = String(req.body?.preferred_time || '').trim();
-  const account = db.prepare('SELECT phone FROM users WHERE id = ?').get(req.user.id);
+  const account = await db.prepare('SELECT phone FROM users WHERE id = ?').get(req.user.id);
   const phone = String(req.body?.phone || account?.phone || '').trim();
   const notes = String(req.body?.notes || '').trim();
 
   if (!Number.isInteger(propertyId) || propertyId <= 0) {
     return res.status(400).json({ error: 'Please select a property.' });
   }
-  const property = db.prepare('SELECT id FROM properties WHERE id = ?').get(propertyId);
+  const property = await db.prepare('SELECT id FROM properties WHERE id = ?').get(propertyId);
   if (!property) return res.status(404).json({ error: 'Property not found.' });
   if (!isRealDate(preferredDate)) {
     return res.status(400).json({ error: 'Please choose a valid preferred date.' });
@@ -78,18 +80,18 @@ router.post('/', requireLogin, requireCustomer, (req, res) => {
     return res.status(400).json({ error: 'Notes are too long.' });
   }
 
-  const result = db.prepare(`
+  const result = await db.prepare(`
     INSERT INTO site_visits (
       user_id, property_id, preferred_date, preferred_time, phone, notes, status
     ) VALUES (?, ?, ?, ?, ?, ?, 'pending')
   `).run(req.user.id, propertyId, preferredDate, preferredTime, phone, notes);
 
-  const siteVisit = db.prepare(`${visitSelect} WHERE v.id = ?`).get(result.lastInsertRowid);
+  const siteVisit = await db.prepare(`${visitSelect} WHERE v.id = ?`).get(result.lastInsertRowid);
   return res.status(201).json({ ok: true, site_visit: siteVisit });
 });
 
-router.get('/mine', requireLogin, requireCustomer, (req, res) => {
-  const rows = db.prepare(`
+router.get('/mine', requireLogin, requireCustomer, async (req, res) => {
+  const rows = await db.prepare(`
     ${visitSelect}
     WHERE v.user_id = ?
     ORDER BY v.preferred_date ASC, v.preferred_time ASC, v.id DESC
@@ -97,8 +99,8 @@ router.get('/mine', requireLogin, requireCustomer, (req, res) => {
   return res.json({ site_visits: rows });
 });
 
-router.get('/', requireLogin, requireAdmin, (req, res) => {
-  const rows = db.prepare(`
+router.get('/', requireLogin, requireAdmin, async (req, res) => {
+  const rows = await db.prepare(`
     ${visitSelect}
     ORDER BY
       CASE v.status WHEN 'pending' THEN 0 WHEN 'confirmed' THEN 1 ELSE 2 END,
@@ -107,8 +109,8 @@ router.get('/', requireLogin, requireAdmin, (req, res) => {
   return res.json({ site_visits: rows });
 });
 
-function cancelVisit(req, res) {
-  const visit = db.prepare('SELECT * FROM site_visits WHERE id = ?').get(req.params.id);
+async function cancelVisit(req, res) {
+  const visit = await db.prepare('SELECT * FROM site_visits WHERE id = ?').get(req.params.id);
   // Do not reveal whether another customer's request exists.
   if (!visit || visit.user_id !== req.user.id) {
     return res.status(404).json({ error: 'Site visit request not found.' });
@@ -116,12 +118,12 @@ function cancelVisit(req, res) {
   if (!['pending', 'confirmed'].includes(visit.status)) {
     return res.status(409).json({ error: 'Only pending or confirmed site visits can be cancelled.' });
   }
-  db.prepare(`
+  await db.prepare(`
     UPDATE site_visits
     SET status = 'cancelled', updated_at = datetime('now')
     WHERE id = ? AND user_id = ?
   `).run(req.params.id, req.user.id);
-  const siteVisit = db.prepare(`${visitSelect} WHERE v.id = ?`).get(req.params.id);
+  const siteVisit = await db.prepare(`${visitSelect} WHERE v.id = ?`).get(req.params.id);
   return res.json({ ok: true, site_visit: siteVisit });
 }
 
@@ -129,20 +131,20 @@ router.patch('/:id/cancel', requireLogin, requireCustomer, cancelVisit);
 router.post('/:id/cancel', requireLogin, requireCustomer, cancelVisit);
 router.delete('/:id', requireLogin, requireCustomer, cancelVisit);
 
-function updateStatus(req, res) {
+async function updateStatus(req, res) {
   const status = String(req.body?.status || '').trim().toLowerCase();
   if (!VISIT_STATUSES.includes(status)) {
     return res.status(400).json({
       error: 'Status must be pending, confirmed, completed or cancelled.',
     });
   }
-  const result = db.prepare(`
+  const result = await db.prepare(`
     UPDATE site_visits
     SET status = ?, updated_at = datetime('now')
     WHERE id = ?
   `).run(status, req.params.id);
   if (!result.changes) return res.status(404).json({ error: 'Site visit request not found.' });
-  const siteVisit = db.prepare(`${visitSelect} WHERE v.id = ?`).get(req.params.id);
+  const siteVisit = await db.prepare(`${visitSelect} WHERE v.id = ?`).get(req.params.id);
   return res.json({ ok: true, site_visit: siteVisit });
 }
 

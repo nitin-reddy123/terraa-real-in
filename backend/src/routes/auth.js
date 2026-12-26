@@ -5,7 +5,9 @@ const bcrypt = require('bcryptjs');
 const db = require('../db');
 const { signToken, requireLogin } = require('../middleware/auth');
 
-const router = express.Router();
+const { wrapRouter } = require('../middleware/asyncHandler');
+
+const router = wrapRouter(express.Router());
 
 function publicUser(user) {
   return {
@@ -27,7 +29,7 @@ function isValidPhone(phone) {
   return digits.length >= 7 && digits.length <= 15 && /^[+\d][\d\s()-]*$/.test(phone);
 }
 
-router.post('/register', (req, res) => {
+router.post('/register', async (req, res) => {
   const { name, email, password, phone } = req.body || {};
   if (!name || !email || !password) {
     return res.status(400).json({ error: 'Name, email and password are required.' });
@@ -40,29 +42,38 @@ router.post('/register', (req, res) => {
     return res.status(400).json({ error: 'Please enter a valid phone number.' });
   }
   const cleanEmail = String(email).trim().toLowerCase();
-  const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(cleanEmail);
+  const existing = await db.prepare('SELECT id FROM users WHERE email = ?').get(cleanEmail);
   if (existing) return res.status(409).json({ error: 'An account with this email already exists.' });
 
-  const result = db.prepare(
-    'INSERT INTO users (name, email, phone, password_hash, role) VALUES (?, ?, ?, ?, ?)'
-  ).run(
-    String(name).trim(),
-    cleanEmail,
-    cleanPhoneValue,
-    bcrypt.hashSync(String(password), 10),
-    'user',
-  );
+  let result;
+  try {
+    result = await db.prepare(
+      'INSERT INTO users (name, email, phone, password_hash, role) VALUES (?, ?, ?, ?, ?)'
+    ).run(
+      String(name).trim(),
+      cleanEmail,
+      cleanPhoneValue,
+      bcrypt.hashSync(String(password), 10),
+      'user',
+    );
+  } catch (error) {
+    // Unique-email race (PostgreSQL 23505 / SQLite constraint).
+    if (error.code === '23505' || String(error.code || '').startsWith('SQLITE_CONSTRAINT')) {
+      return res.status(409).json({ error: 'An account with this email already exists.' });
+    }
+    throw error;
+  }
 
-  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(result.lastInsertRowid);
+  const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(result.lastInsertRowid);
   return res.status(201).json({ token: signToken(user), user: publicUser(user) });
 });
 
-router.post('/login', (req, res) => {
+router.post('/login', async (req, res) => {
   const { email, password } = req.body || {};
   if (!email || !password) {
     return res.status(400).json({ error: 'Email and password are required.' });
   }
-  const user = db.prepare('SELECT * FROM users WHERE email = ?')
+  const user = await db.prepare('SELECT * FROM users WHERE email = ?')
     .get(String(email).trim().toLowerCase());
   if (!user || !bcrypt.compareSync(String(password), user.password_hash)) {
     return res.status(401).json({ error: 'Incorrect email or password.' });
@@ -70,15 +81,15 @@ router.post('/login', (req, res) => {
   return res.json({ token: signToken(user), user: publicUser(user) });
 });
 
-router.get('/me', requireLogin, (req, res) => {
-  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+router.get('/me', requireLogin, async (req, res) => {
+  const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
   if (!user) return res.status(404).json({ error: 'User not found.' });
   return res.json({ user: publicUser(user) });
 });
 
 // The customer ID always comes from the verified token. Email is read-only;
 // any email/id/role supplied by the client is ignored.
-function updateProfile(req, res) {
+async function updateProfile(req, res) {
   const name = String(req.body?.name || '').trim();
   const phone = cleanPhone(req.body?.phone);
   if (!name) return res.status(400).json({ error: 'Name is required.' });
@@ -87,18 +98,18 @@ function updateProfile(req, res) {
     return res.status(400).json({ error: 'Please enter a valid phone number.' });
   }
 
-  const result = db.prepare('UPDATE users SET name = ?, phone = ? WHERE id = ?')
+  const result = await db.prepare('UPDATE users SET name = ?, phone = ? WHERE id = ?')
     .run(name, phone, req.user.id);
   if (!result.changes) return res.status(404).json({ error: 'User not found.' });
 
-  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+  const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
   return res.json({ user: publicUser(user) });
 }
 
 router.put('/profile', requireLogin, updateProfile);
 router.patch('/profile', requireLogin, updateProfile);
 
-router.post('/change-password', requireLogin, (req, res) => {
+router.post('/change-password', requireLogin, async (req, res) => {
   const currentPassword = String(req.body?.current_password || '');
   const newPassword = String(req.body?.new_password || '');
   if (!currentPassword || !newPassword) {
@@ -111,13 +122,13 @@ router.post('/change-password', requireLogin, (req, res) => {
     return res.status(400).json({ error: 'New password must be different from the current password.' });
   }
 
-  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+  const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
   if (!user) return res.status(404).json({ error: 'User not found.' });
   if (!bcrypt.compareSync(currentPassword, user.password_hash)) {
     return res.status(401).json({ error: 'Current password is incorrect.' });
   }
 
-  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?')
+  await db.prepare('UPDATE users SET password_hash = ? WHERE id = ?')
     .run(bcrypt.hashSync(newPassword, 10), req.user.id);
   return res.json({ ok: true });
 });

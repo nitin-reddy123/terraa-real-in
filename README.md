@@ -85,11 +85,15 @@ Examples:
 
 ### 3. Database — where information is stored
 
-The database is **SQLite**. It is one file created automatically:
+The database has two modes:
 
-```text
-backend/terraa.db
-```
+- **Production (Neon PostgreSQL):** when the `DATABASE_URL` environment
+  variable is set, all data is stored in PostgreSQL on Neon. Properties
+  added in Admin, users, enquiries and site visits stay saved even when
+  Render restarts or redeploys.
+- **Local development (SQLite):** when `DATABASE_URL` is not set, a local
+  SQLite file is created automatically at `backend/terraa.db`, so the site
+  runs on a laptop with no cloud account.
 
 It stores:
 
@@ -99,11 +103,11 @@ It stores:
 - enquiries (including optional customer ownership and status)
 - site_visits
 
-The database file is not uploaded to GitHub because `.gitignore` ignores `*.db` files.
+The local database file is not uploaded to GitHub because `.gitignore` ignores `*.db` files. The Neon `DATABASE_URL` is a secret and must only live in Render's environment settings (or a local `backend/.env`), never in GitHub.
 
 ### Existing database migration
 
-On startup, the backend checks `PRAGMA table_info(...)` and adds any missing
+On startup, the backend creates any missing tables and adds any missing
 property category/plot/location/road-access/rate/multi-image columns, the
 customer `users.phone` column, and enquiry `user_id`/`status` columns with
 `ALTER TABLE ... ADD COLUMN`. It also creates the `site_visits` table and
@@ -130,7 +134,7 @@ Example flow when searching:
 1. User selects **Buy** and types **Kokapet**.
 2. React sends a request to `/api/properties?purpose=buy&q=Kokapet`.
 3. Express receives the request.
-4. Express asks SQLite for matching properties.
+4. Express asks the database (Neon PostgreSQL in production, SQLite locally) for matching properties.
 5. Express sends the properties back as JSON.
 6. React shows clean property cards.
 
@@ -169,7 +173,7 @@ tierraa-real-estate/
 │   ├── src/
 │   │   ├── routes/           Auth, properties, favourites, enquiries, site visits
 │   │   ├── middleware/       Login/admin protection
-│   │   ├── db.js             SQLite tables, migrations and sample data
+│   │   ├── db.js             Neon PostgreSQL / SQLite tables, migrations and sample data
 │   │   ├── propertySerializer.js  Public/admin property response rules
 │   │   └── server.js         Starts the backend
 │   └── package.json
@@ -310,7 +314,7 @@ The Properties page sends the selected filters to:
 GET /api/properties
 ```
 
-The backend builds a safe SQLite query using purpose, category, location,
+The backend builds a safe parameterized query using purpose, category, location,
 village, mandal, district, venture, road facing, square yards, type,
 bedrooms, public-price budget and keyword. It never filters publicly by
 owner or final negotiable rates.
@@ -319,7 +323,7 @@ owner or final negotiable rates.
 
 1. User submits name, email and password.
 2. Backend hashes the password with bcrypt.
-3. Backend saves the user in SQLite.
+3. Backend saves the user in the database.
 4. Backend returns a JWT token.
 5. Frontend stores the token in browser `localStorage`.
 6. Protected requests send `Authorization: Bearer <token>`.
@@ -341,7 +345,7 @@ The old `/favourites` link redirects to the Customer Panel favourites tab.
 
 - A logged-in user clicks the heart on a property.
 - Frontend calls the favourites API.
-- Backend saves the user ID + property ID in SQLite.
+- Backend saves the user ID + property ID in the database.
 - Customer Panel loads only that user's saved properties, without Admin rates.
 
 ### Contact and Sell enquiries
@@ -413,6 +417,7 @@ PORT=4000
 JWT_SECRET=change-this-to-a-long-random-secret
 ADMIN_EMAIL=admin@terraa.local
 ADMIN_PASSWORD=change-this-password
+# DATABASE_URL=postgresql://... (Neon connection string; production only)
 DATABASE_PATH=./terraa.db
 ```
 
@@ -495,17 +500,36 @@ GitHub stores the code. Deployment makes the website public.
 - Set root directory to `backend`.
 - Install command: `npm install`
 - Start command: `npm start`
-- Add environment variables: `JWT_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`.
+- Add environment variables: `JWT_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`,
+  and `DATABASE_URL` (see below).
 - The host provides `PORT` automatically.
 
-### Database warning
+### Permanent database: Neon PostgreSQL (free)
 
-SQLite is good for local learning. Many free backend hosts use temporary storage, so a SQLite file can be lost when the service restarts or redeploys.
+Render's free filesystem is temporary, so a SQLite file there is lost when
+the service restarts. Use Neon's free PostgreSQL instead:
 
-Before real public use, move the database to a cloud database such as:
+1. Create a free project at https://neon.tech (no card needed for the
+   free plan).
+2. In the Neon console, open **Connect** and copy the connection string.
+   It looks like
+   `postgresql://user:password@ep-....aws.neon.tech/neondb?sslmode=require`.
+3. In Render, open the Terraa web service → **Environment** → add a
+   variable named exactly `DATABASE_URL` and paste the connection string
+   as its value. Save; Render redeploys automatically.
+4. On first start the backend creates all tables in Neon, seeds the sample
+   properties (only because the database is empty) and creates the Admin
+   account from `ADMIN_EMAIL`/`ADMIN_PASSWORD`. Later restarts reuse the
+   same Neon data, so Admin-added properties stay saved and visible.
+5. Check `https://your-site.onrender.com/api/health` — it reports
+   `"database":"postgres"` when Neon is connected.
 
-- PostgreSQL on Render/Railway/Supabase
-- Supabase Postgres
+> **Secret rule:** `DATABASE_URL` contains the database password. Paste it
+> only into Render's Environment settings (or a local `backend/.env`).
+> Never commit it to GitHub and never share it in chat.
+
+Without `DATABASE_URL` the backend falls back to the local SQLite file,
+which is fine for development on a laptop.
 
 Also change the demo admin password and JWT secret before deployment.
 
@@ -532,4 +556,4 @@ To replace the logo later, replace `frontend/public/terraa-real-logo.jpg` with t
 - The chatbot is rule-based/local, so very complex free-form questions are directed to a Contact enquiry. A paid AI API can be added later.
 - No Google Maps integration yet.
 - No payment system.
-- SQLite should be replaced with a cloud database before serious public deployment.
+- Production data is permanent only when `DATABASE_URL` (Neon PostgreSQL) is set on the host; without it the backend uses a local SQLite file that free hosts can wipe on restart.

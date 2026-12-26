@@ -1,33 +1,242 @@
-// Database setup and safe in-place migrations.
+// Database layer: Neon/PostgreSQL in production, SQLite locally.
 //
-// SQLite is accessed through Node's built-in `node:sqlite` module
-// (Node 22+). Existing deployed databases keep their users, properties,
-// favourites and enquiries; missing property columns are added with
-// PRAGMA table_info + ALTER TABLE ... ADD COLUMN.
+// - When DATABASE_URL is set (for example the Neon connection string added
+//   as a Render environment variable), all data lives in PostgreSQL and
+//   survives Render restarts/redeploys.
+// - When DATABASE_URL is not set, the original local SQLite file is used,
+//   so development and tests keep working with no cloud account.
+//
+// Route code writes SQL once with `?` placeholders and calls the async
+// helpers below (get/all/run). For PostgreSQL the placeholders are safely
+// rewritten to $1, $2, ... and the few SQLite-isms used by the routes
+// (INSERT OR IGNORE, datetime('now'), LIKE) are translated. Values are
+// always passed as bound parameters, never interpolated into SQL text.
 const path = require('path');
-const { DatabaseSync } = require('node:sqlite');
 const bcrypt = require('bcryptjs');
 
-const dbPath = process.env.DATABASE_PATH
-  ? path.resolve(__dirname, '..', process.env.DATABASE_PATH)
-  : path.join(__dirname, '..', 'terraa.db');
+const DATABASE_URL = (process.env.DATABASE_URL || '').trim();
+const isPostgres = DATABASE_URL.length > 0;
 
-const db = new DatabaseSync(dbPath);
-db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+let sqlite = null;
+let pool = null;
 
-db.exec(`
+if (isPostgres) {
+  const { Pool } = require('pg');
+  pool = new Pool(postgresPoolConfig(DATABASE_URL));
+  // An idle pooled client can emit an error when Neon scales to zero;
+  // log it instead of crashing the whole server.
+  pool.on('error', (error) => {
+    console.error('PostgreSQL pool error:', error.message);
+  });
+} else {
+  const { DatabaseSync } = require('node:sqlite');
+  const dbPath = process.env.DATABASE_PATH
+    ? path.resolve(__dirname, '..', process.env.DATABASE_PATH)
+    : path.join(__dirname, '..', 'terraa.db');
+  sqlite = new DatabaseSync(dbPath);
+  sqlite.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+}
+
+// Build pg Pool options from a Neon-style connection string. Neon URLs
+// carry sslmode (and sometimes channel_binding); pg does not understand
+// channel_binding, and passing sslmode through while also setting `ssl`
+// is ambiguous, so both are handled explicitly here. The connection
+// string itself is a secret: it is never logged.
+function postgresPoolConfig(connectionString) {
+  let url;
+  try {
+    url = new URL(connectionString);
+  } catch {
+    throw new Error('DATABASE_URL is not a valid PostgreSQL connection URL.');
+  }
+  const sslmode = (url.searchParams.get('sslmode') || '').toLowerCase();
+  url.searchParams.delete('sslmode');
+  url.searchParams.delete('channel_binding');
+
+  const isLocal = ['localhost', '127.0.0.1', '::1'].includes(url.hostname);
+  const wantsSsl = sslmode !== 'disable'
+    && (sslmode.startsWith('require')
+      || sslmode.startsWith('verify')
+      || url.hostname.endsWith('.neon.tech')
+      || (!isLocal && process.env.NODE_ENV === 'production'));
+
+  return {
+    connectionString: url.toString(),
+    ssl: wantsSsl ? { rejectUnauthorized: true } : false,
+    // Render free tier + Neon free tier: a small pool is plenty and
+    // avoids exhausting Neon's connection limits.
+    max: 5,
+    idleTimeoutMillis: 30000,
+    connectionTimeoutMillis: 15000,
+  };
+}
+
+// Rewrite route SQL (written for SQLite) into PostgreSQL dialect.
+// Only fixed SQL text from this codebase is converted; user values stay
+// in the parameter array.
+function convertSqlForPostgres(sql) {
+  let converted = String(sql)
+    .replace(/INSERT\s+OR\s+IGNORE\s+INTO\s+(\w+)\s*\(([^)]*)\)\s*VALUES\s*\(([^)]*)\)/gi,
+      'INSERT INTO $1 ($2) VALUES ($3) ON CONFLICT DO NOTHING')
+    .replace(/datetime\('now'\)/gi, 'CURRENT_TIMESTAMP')
+    // Case-insensitive substring search, matching SQLite LIKE behaviour
+    // for the ASCII location/category text this site searches.
+    .replace(/\bLIKE\b/g, 'ILIKE');
+
+  // ? -> $1, $2, ... but never inside single-quoted string literals.
+  let index = 0;
+  let out = '';
+  let inString = false;
+  for (let i = 0; i < converted.length; i += 1) {
+    const ch = converted[i];
+    if (ch === "'") {
+      if (inString && converted[i + 1] === "'") {
+        out += "''";
+        i += 1;
+        continue;
+      }
+      inString = !inString;
+      out += ch;
+    } else if (ch === '?' && !inString) {
+      index += 1;
+      out += `$${index}`;
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+// Tables whose INSERT should return the new id (mirrors SQLite
+// lastInsertRowid). favourites/app_meta have no id column.
+const ID_TABLES = new Set(['users', 'properties', 'enquiries', 'site_visits']);
+
+function returningIdClause(sql) {
+  const match = /^\s*INSERT\s+INTO\s+(\w+)/i.exec(sql);
+  if (!match || !ID_TABLES.has(match[1].toLowerCase())) return '';
+  if (/\bRETURNING\b/i.test(sql) || /\bON\s+CONFLICT\b/i.test(sql)) return '';
+  return ' RETURNING id';
+}
+
+// Keep API shapes identical across engines: PostgreSQL returns Date
+// objects for timestamptz and strings for COUNT(*)/bigint; SQLite
+// returns text timestamps and numbers.
+const NUMERIC_FIELDS = new Set([
+  'id', 'user_id', 'property_id', 'price', 'bedrooms', 'bathrooms',
+  'size_sqft', 'total_square_yards', 'owner_rate_per_sq_yard',
+  'final_negotiable_rate_per_sq_yard', 'featured', 'c',
+]);
+
+function normalizeRow(row) {
+  if (!row || typeof row !== 'object') return row;
+  const normalized = {};
+  for (const [key, value] of Object.entries(row)) {
+    if (value instanceof Date) {
+      normalized[key] = value.toISOString();
+    } else if (typeof value === 'string' && NUMERIC_FIELDS.has(key)
+      && value.trim() !== '' && Number.isFinite(Number(value))) {
+      normalized[key] = Number(value);
+    } else if (typeof value === 'boolean' && key === 'featured') {
+      normalized[key] = value ? 1 : 0;
+    } else {
+      normalized[key] = value;
+    }
+  }
+  return normalized;
+}
+
+async function query(sql, params = []) {
+  if (isPostgres) {
+    try {
+      const result = await pool.query(convertSqlForPostgres(sql), params);
+      return {
+        rows: result.rows.map(normalizeRow),
+        changes: result.rowCount ?? 0,
+      };
+    } catch (error) {
+      // e.g. GET /api/properties/abc: PostgreSQL rejects a non-integer id
+      // where SQLite simply found no row. Preserve the 404 behaviour.
+      if (error.code === '22P02') return { rows: [], changes: 0 };
+      throw error;
+    }
+  }
+  const statement = sqlite.prepare(sql);
+  if (/^\s*(SELECT|WITH|PRAGMA)\b/i.test(sql)) {
+    return { rows: statement.all(...params).map(normalizeRow), changes: 0 };
+  }
+  const result = statement.run(...params);
+  return {
+    rows: [],
+    changes: Number(result.changes || 0),
+    lastInsertRowid: result.lastInsertRowid !== undefined
+      ? Number(result.lastInsertRowid)
+      : undefined,
+  };
+}
+
+async function get(sql, params = []) {
+  const { rows } = await query(sql, params);
+  return rows[0];
+}
+
+async function all(sql, params = []) {
+  const { rows } = await query(sql, params);
+  return rows;
+}
+
+// Returns { changes, lastInsertRowid } like the old SQLite .run() result.
+async function run(sql, params = []) {
+  if (isPostgres) {
+    const converted = convertSqlForPostgres(sql) + returningIdClause(sql);
+    try {
+      const result = await pool.query(converted, params);
+      return {
+        changes: result.rowCount ?? 0,
+        lastInsertRowid: result.rows[0]?.id !== undefined
+          ? Number(result.rows[0].id)
+          : undefined,
+      };
+    } catch (error) {
+      if (error.code === '22P02') return { changes: 0, lastInsertRowid: undefined };
+      throw error;
+    }
+  }
+  const result = sqlite.prepare(sql).run(...params);
+  return {
+    changes: Number(result.changes || 0),
+    lastInsertRowid: result.lastInsertRowid !== undefined
+      ? Number(result.lastInsertRowid)
+      : undefined,
+  };
+}
+
+async function exec(sql) {
+  if (isPostgres) {
+    await pool.query(sql);
+  } else {
+    sqlite.exec(sql);
+  }
+}
+
+// ---------------------------------------------------------------------
+// Schema. The two dialects differ only in identity/timestamp syntax;
+// column names and constraints (Buy/Invest only, four categories,
+// enquiry/site-visit statuses) are the same.
+// ---------------------------------------------------------------------
+
+const propertyColumnsSql = (identity, timestamp) => `
   CREATE TABLE IF NOT EXISTS users (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    id ${identity},
     name TEXT NOT NULL,
     email TEXT NOT NULL UNIQUE,
     phone TEXT NOT NULL DEFAULT '',
     password_hash TEXT NOT NULL,
     role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'admin')),
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    created_at ${timestamp}
   );
 
   CREATE TABLE IF NOT EXISTS properties (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    id ${identity},
     title TEXT NOT NULL,
     purpose TEXT NOT NULL CHECK (purpose IN ('buy', 'invest')),
     category TEXT NOT NULL DEFAULT 'Residential'
@@ -40,7 +249,7 @@ db.exec(`
     bathrooms INTEGER NOT NULL DEFAULT 0,
     size_sqft INTEGER NOT NULL DEFAULT 0,
     plot_size TEXT NOT NULL DEFAULT '',
-    total_square_yards REAL NOT NULL DEFAULT 0,
+    total_square_yards DOUBLE PRECISION NOT NULL DEFAULT 0,
     road_facing TEXT NOT NULL DEFAULT '',
     road_size TEXT NOT NULL DEFAULT '',
     venture_name TEXT NOT NULL DEFAULT '',
@@ -53,24 +262,24 @@ db.exec(`
     service_road_distance TEXT NOT NULL DEFAULT '',
     outer_ring_road_distance TEXT NOT NULL DEFAULT '',
     regional_ring_road_distance TEXT NOT NULL DEFAULT '',
-    owner_rate_per_sq_yard REAL NOT NULL DEFAULT 0,
-    final_negotiable_rate_per_sq_yard REAL NOT NULL DEFAULT 0,
+    owner_rate_per_sq_yard DOUBLE PRECISION NOT NULL DEFAULT 0,
+    final_negotiable_rate_per_sq_yard DOUBLE PRECISION NOT NULL DEFAULT 0,
     description TEXT NOT NULL DEFAULT '',
     image_url TEXT NOT NULL DEFAULT '',
     image_urls TEXT NOT NULL DEFAULT '[]',
     featured INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    created_at ${timestamp}
   );
 
   CREATE TABLE IF NOT EXISTS favourites (
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     property_id INTEGER NOT NULL REFERENCES properties(id) ON DELETE CASCADE,
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    created_at ${timestamp},
     PRIMARY KEY (user_id, property_id)
   );
 
   CREATE TABLE IF NOT EXISTS enquiries (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    id ${identity},
     user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
     name TEXT NOT NULL,
     email TEXT NOT NULL,
@@ -78,11 +287,11 @@ db.exec(`
     message TEXT NOT NULL,
     property_id INTEGER REFERENCES properties(id) ON DELETE SET NULL,
     status TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'contacted', 'closed')),
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    created_at ${timestamp}
   );
 
   CREATE TABLE IF NOT EXISTS site_visits (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    id ${identity},
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     property_id INTEGER NOT NULL REFERENCES properties(id) ON DELETE CASCADE,
     preferred_date TEXT NOT NULL,
@@ -91,17 +300,26 @@ db.exec(`
     notes TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'pending'
       CHECK (status IN ('pending', 'confirmed', 'completed', 'cancelled')),
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    created_at ${timestamp},
+    updated_at ${timestamp}
   );
-`);
+
+  CREATE TABLE IF NOT EXISTS app_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS enquiries_user_id_idx ON enquiries(user_id);
+  CREATE INDEX IF NOT EXISTS site_visits_user_id_idx ON site_visits(user_id);
+  CREATE INDEX IF NOT EXISTS site_visits_property_id_idx ON site_visits(property_id);
+`;
 
 // Columns added after the first deployed version. Definitions are fixed
 // strings in this file (never user input), so they are safe to interpolate.
 const propertyColumnMigrations = {
   category: "TEXT NOT NULL DEFAULT 'Residential'",
   plot_size: "TEXT NOT NULL DEFAULT ''",
-  total_square_yards: 'REAL NOT NULL DEFAULT 0',
+  total_square_yards: 'DOUBLE PRECISION NOT NULL DEFAULT 0',
   road_facing: "TEXT NOT NULL DEFAULT ''",
   road_size: "TEXT NOT NULL DEFAULT ''",
   venture_name: "TEXT NOT NULL DEFAULT ''",
@@ -114,174 +332,165 @@ const propertyColumnMigrations = {
   service_road_distance: "TEXT NOT NULL DEFAULT ''",
   outer_ring_road_distance: "TEXT NOT NULL DEFAULT ''",
   regional_ring_road_distance: "TEXT NOT NULL DEFAULT ''",
-  owner_rate_per_sq_yard: 'REAL NOT NULL DEFAULT 0',
-  final_negotiable_rate_per_sq_yard: 'REAL NOT NULL DEFAULT 0',
+  owner_rate_per_sq_yard: 'DOUBLE PRECISION NOT NULL DEFAULT 0',
+  final_negotiable_rate_per_sq_yard: 'DOUBLE PRECISION NOT NULL DEFAULT 0',
   image_urls: "TEXT NOT NULL DEFAULT '[]'",
 };
 
-const existingPropertyColumns = new Set(
-  db.prepare('PRAGMA table_info(properties)').all().map((column) => column.name),
-);
-const categoryColumnWasAdded = !existingPropertyColumns.has('category');
-for (const [column, definition] of Object.entries(propertyColumnMigrations)) {
-  if (!existingPropertyColumns.has(column)) {
-    db.exec(`ALTER TABLE properties ADD COLUMN ${column} ${definition}`);
+async function existingColumns(table) {
+  if (isPostgres) {
+    const rows = await all(
+      `SELECT column_name AS name FROM information_schema.columns
+       WHERE table_schema = current_schema() AND table_name = ?`,
+      [table],
+    );
+    return new Set(rows.map((column) => column.name));
   }
+  return new Set(
+    sqlite.prepare(`PRAGMA table_info(${table})`).all().map((column) => column.name),
+  );
 }
 
-// Customer-panel migrations. These are additive only: profile phone,
-// enquiry ownership/status and the site-visits table can be added to a
-// deployed database without deleting or rewriting existing rows.
-function addMissingColumns(table, migrations) {
-  const existing = new Set(
-    db.prepare(`PRAGMA table_info(${table})`).all().map((column) => column.name),
-  );
+// Additive migrations only: existing users, properties, favourites,
+// enquiries and site visits are preserved.
+async function addMissingColumns(table, migrations) {
+  const existing = await existingColumns(table);
   for (const [column, definition] of Object.entries(migrations)) {
     if (!existing.has(column)) {
-      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+      // SQLite has no DOUBLE PRECISION name issue (type affinity), and
+      // PostgreSQL accepts it directly, so one definition serves both.
+      await exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
     }
   }
+  return existing;
 }
 
-addMissingColumns('users', {
-  phone: "TEXT NOT NULL DEFAULT ''",
-});
-addMissingColumns('enquiries', {
-  user_id: 'INTEGER REFERENCES users(id) ON DELETE SET NULL',
-  status: "TEXT NOT NULL DEFAULT 'new'",
-});
-db.exec(`
-  CREATE TABLE IF NOT EXISTS site_visits (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    property_id INTEGER NOT NULL REFERENCES properties(id) ON DELETE CASCADE,
-    preferred_date TEXT NOT NULL,
-    preferred_time TEXT NOT NULL,
-    phone TEXT NOT NULL,
-    notes TEXT NOT NULL DEFAULT '',
-    status TEXT NOT NULL DEFAULT 'pending'
-      CHECK (status IN ('pending', 'confirmed', 'completed', 'cancelled')),
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-  );
-  CREATE INDEX IF NOT EXISTS enquiries_user_id_idx ON enquiries(user_id);
-  CREATE INDEX IF NOT EXISTS site_visits_user_id_idx ON site_visits(user_id);
-  CREATE INDEX IF NOT EXISTS site_visits_property_id_idx ON site_visits(property_id);
+async function migrateSchema() {
+  if (isPostgres) {
+    await exec(propertyColumnsSql(
+      'INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY',
+      'TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP',
+    ));
+  } else {
+    await exec(propertyColumnsSql(
+      'INTEGER PRIMARY KEY AUTOINCREMENT',
+      "TEXT NOT NULL DEFAULT (datetime('now'))",
+    ));
+  }
 
-  CREATE TRIGGER IF NOT EXISTS enquiries_status_insert_guard
-  BEFORE INSERT ON enquiries
-  WHEN NEW.status NOT IN ('new', 'contacted', 'closed')
-  BEGIN
-    SELECT RAISE(ABORT, 'Invalid enquiry status');
-  END;
+  const propertyColumnsBefore = await addMissingColumns('properties', propertyColumnMigrations);
+  const categoryColumnWasAdded = !propertyColumnsBefore.has('category');
+  await addMissingColumns('users', { phone: "TEXT NOT NULL DEFAULT ''" });
+  await addMissingColumns('enquiries', {
+    user_id: 'INTEGER REFERENCES users(id) ON DELETE SET NULL',
+    status: "TEXT NOT NULL DEFAULT 'new'",
+  });
 
-  CREATE TRIGGER IF NOT EXISTS enquiries_status_update_guard
-  BEFORE UPDATE OF status ON enquiries
-  WHEN NEW.status NOT IN ('new', 'contacted', 'closed')
-  BEGIN
-    SELECT RAISE(ABORT, 'Invalid enquiry status');
-  END;
+  if (!isPostgres) {
+    // An old SQLite table's CHECK constraint cannot be altered in place.
+    // These triggers enforce the current purpose/category/status rules on
+    // migrated databases too; fresh databases also have CHECK constraints.
+    // PostgreSQL tables created above already carry the CHECK constraints.
+    await exec(`
+      CREATE TRIGGER IF NOT EXISTS enquiries_status_insert_guard
+      BEFORE INSERT ON enquiries
+      WHEN NEW.status NOT IN ('new', 'contacted', 'closed')
+      BEGIN SELECT RAISE(ABORT, 'Invalid enquiry status'); END;
 
-  CREATE TRIGGER IF NOT EXISTS site_visits_status_insert_guard
-  BEFORE INSERT ON site_visits
-  WHEN NEW.status NOT IN ('pending', 'confirmed', 'completed', 'cancelled')
-  BEGIN
-    SELECT RAISE(ABORT, 'Invalid site visit status');
-  END;
+      CREATE TRIGGER IF NOT EXISTS enquiries_status_update_guard
+      BEFORE UPDATE OF status ON enquiries
+      WHEN NEW.status NOT IN ('new', 'contacted', 'closed')
+      BEGIN SELECT RAISE(ABORT, 'Invalid enquiry status'); END;
 
-  CREATE TRIGGER IF NOT EXISTS site_visits_status_update_guard
-  BEFORE UPDATE OF status ON site_visits
-  WHEN NEW.status NOT IN ('pending', 'confirmed', 'completed', 'cancelled')
-  BEGIN
-    SELECT RAISE(ABORT, 'Invalid site visit status');
-  END;
-`);
+      CREATE TRIGGER IF NOT EXISTS site_visits_status_insert_guard
+      BEFORE INSERT ON site_visits
+      WHEN NEW.status NOT IN ('pending', 'confirmed', 'completed', 'cancelled')
+      BEGIN SELECT RAISE(ABORT, 'Invalid site visit status'); END;
 
-// Backfill useful defaults without overwriting values an admin entered.
-// Category inference runs only when that column has just been added, so a
-// later admin category choice is not overwritten on every restart.
-if (categoryColumnWasAdded) {
-  db.exec(`
-  UPDATE properties
-  SET category = CASE
-    WHEN lower(type) LIKE '%agricultur%' OR lower(type) LIKE '%farm%' THEN 'Agricultural Lands'
-    WHEN lower(type) LIKE '%plot%' OR lower(type) LIKE '%land%' THEN 'Open Plots'
-    WHEN lower(type) LIKE '%commercial%' OR lower(type) LIKE '%office%'
-      OR lower(type) LIKE '%shop%' OR lower(type) LIKE '%retail%'
-      OR lower(type) LIKE '%warehouse%' THEN 'Commercial'
-    ELSE 'Residential'
-  END
-  WHERE category IS NULL OR trim(category) = '' OR category = 'Residential' AND (
-    lower(type) LIKE '%agricultur%' OR lower(type) LIKE '%farm%'
-    OR lower(type) LIKE '%plot%' OR lower(type) LIKE '%land%'
-    OR lower(type) LIKE '%commercial%' OR lower(type) LIKE '%office%'
-    OR lower(type) LIKE '%shop%' OR lower(type) LIKE '%retail%'
-    OR lower(type) LIKE '%warehouse%'
-  );
+      CREATE TRIGGER IF NOT EXISTS site_visits_status_update_guard
+      BEFORE UPDATE OF status ON site_visits
+      WHEN NEW.status NOT IN ('pending', 'confirmed', 'completed', 'cancelled')
+      BEGIN SELECT RAISE(ABORT, 'Invalid site visit status'); END;
+
+      CREATE TRIGGER IF NOT EXISTS properties_purpose_insert_guard
+      BEFORE INSERT ON properties
+      WHEN NEW.purpose NOT IN ('buy', 'invest')
+      BEGIN SELECT RAISE(ABORT, 'Property purpose must be buy or invest'); END;
+
+      CREATE TRIGGER IF NOT EXISTS properties_purpose_update_guard
+      BEFORE UPDATE OF purpose ON properties
+      WHEN NEW.purpose NOT IN ('buy', 'invest')
+      BEGIN SELECT RAISE(ABORT, 'Property purpose must be buy or invest'); END;
+
+      CREATE TRIGGER IF NOT EXISTS properties_category_insert_guard
+      BEFORE INSERT ON properties
+      WHEN NEW.category NOT IN ('Open Plots', 'Agricultural Lands', 'Commercial', 'Residential')
+      BEGIN SELECT RAISE(ABORT, 'Invalid property category'); END;
+
+      CREATE TRIGGER IF NOT EXISTS properties_category_update_guard
+      BEFORE UPDATE OF category ON properties
+      WHEN NEW.category NOT IN ('Open Plots', 'Agricultural Lands', 'Commercial', 'Residential')
+      BEGIN SELECT RAISE(ABORT, 'Invalid property category'); END;
+    `);
+  }
+
+  // Backfill useful defaults without overwriting values an admin entered.
+  // Category inference runs only when that column has just been added, so
+  // a later admin category choice is not overwritten on every restart.
+  if (categoryColumnWasAdded) {
+    await exec(`
+      UPDATE properties
+      SET category = CASE
+        WHEN lower(type) LIKE '%agricultur%' OR lower(type) LIKE '%farm%' THEN 'Agricultural Lands'
+        WHEN lower(type) LIKE '%plot%' OR lower(type) LIKE '%land%' THEN 'Open Plots'
+        WHEN lower(type) LIKE '%commercial%' OR lower(type) LIKE '%office%'
+          OR lower(type) LIKE '%shop%' OR lower(type) LIKE '%retail%'
+          OR lower(type) LIKE '%warehouse%' THEN 'Commercial'
+        ELSE 'Residential'
+      END
+      WHERE category IS NULL OR trim(category) = '' OR category = 'Residential' AND (
+        lower(type) LIKE '%agricultur%' OR lower(type) LIKE '%farm%'
+        OR lower(type) LIKE '%plot%' OR lower(type) LIKE '%land%'
+        OR lower(type) LIKE '%commercial%' OR lower(type) LIKE '%office%'
+        OR lower(type) LIKE '%shop%' OR lower(type) LIKE '%retail%'
+        OR lower(type) LIKE '%warehouse%'
+      );
+    `);
+  }
+
+  const imageUrlsBackfill = isPostgres
+    ? "jsonb_build_array(image_url)::text"
+    : 'json_array(image_url)';
+  await exec(`
+    UPDATE properties SET location_name = area
+    WHERE location_name IS NULL OR trim(location_name) = '';
+
+    UPDATE properties SET state = 'Telangana'
+    WHERE state IS NULL OR trim(state) = '';
+
+    UPDATE properties
+    SET image_urls = ${imageUrlsBackfill}
+    WHERE (image_urls IS NULL OR trim(image_urls) = '' OR image_urls = '[]')
+      AND trim(image_url) <> '';
   `);
+
+  // The first version seeded four monthly-priced sample listings. Remove
+  // only those exact known demo rows so their monthly amounts cannot be
+  // mistaken for sale prices. Any other legacy row with the old purpose
+  // is preserved, converted to Buy and unfeatured. (PostgreSQL databases
+  // created by this code can never contain the old purpose; the statements
+  // are harmless no-ops there.)
+  const legacySampleListings = [
+    ['Sunlit 2 BHK close to HITEC City', 42000],
+    ['Compact 1 BHK for young professionals', 22000],
+    ['Family 3 BHK in a gated community', 65000],
+    ['Bright 2 BHK near the metro', 35000],
+  ];
+  for (const [title, price] of legacySampleListings) {
+    await run("DELETE FROM properties WHERE purpose = 'rent' AND title = ? AND price = ?", [title, price]);
+  }
+  await exec("UPDATE properties SET purpose = 'buy', featured = 0 WHERE purpose = 'rent'");
 }
-
-db.exec(`
-  UPDATE properties SET location_name = area
-  WHERE location_name IS NULL OR trim(location_name) = '';
-
-  UPDATE properties SET state = 'Telangana'
-  WHERE state IS NULL OR trim(state) = '';
-
-  UPDATE properties
-  SET image_urls = json_array(image_url)
-  WHERE (image_urls IS NULL OR trim(image_urls) = '' OR image_urls = '[]')
-    AND trim(image_url) <> '';
-`);
-
-// The first version seeded four monthly-priced sample listings. Remove only
-// those exact known demo rows so their monthly amounts cannot be mistaken
-// for sale prices. Any other legacy row with the old purpose is preserved,
-// converted to Buy and unfeatured; an admin should review its public price.
-const legacySampleListings = [
-  ['Sunlit 2 BHK close to HITEC City', 42000],
-  ['Compact 1 BHK for young professionals', 22000],
-  ['Family 3 BHK in a gated community', 65000],
-  ['Bright 2 BHK near the metro', 35000],
-];
-const deleteLegacySample = db.prepare(
-  "DELETE FROM properties WHERE purpose = 'rent' AND title = ? AND price = ?",
-);
-for (const [title, price] of legacySampleListings) deleteLegacySample.run(title, price);
-db.exec("UPDATE properties SET purpose = 'buy', featured = 0 WHERE purpose = 'rent'");
-
-// An old SQLite table's CHECK constraint cannot be altered in place.
-// These triggers enforce the current purpose/category rules on migrated
-// databases too; fresh databases also have CHECK constraints above.
-db.exec(`
-  CREATE TRIGGER IF NOT EXISTS properties_purpose_insert_guard
-  BEFORE INSERT ON properties
-  WHEN NEW.purpose NOT IN ('buy', 'invest')
-  BEGIN
-    SELECT RAISE(ABORT, 'Property purpose must be buy or invest');
-  END;
-
-  CREATE TRIGGER IF NOT EXISTS properties_purpose_update_guard
-  BEFORE UPDATE OF purpose ON properties
-  WHEN NEW.purpose NOT IN ('buy', 'invest')
-  BEGIN
-    SELECT RAISE(ABORT, 'Property purpose must be buy or invest');
-  END;
-
-  CREATE TRIGGER IF NOT EXISTS properties_category_insert_guard
-  BEFORE INSERT ON properties
-  WHEN NEW.category NOT IN ('Open Plots', 'Agricultural Lands', 'Commercial', 'Residential')
-  BEGIN
-    SELECT RAISE(ABORT, 'Invalid property category');
-  END;
-
-  CREATE TRIGGER IF NOT EXISTS properties_category_update_guard
-  BEFORE UPDATE OF category ON properties
-  WHEN NEW.category NOT IN ('Open Plots', 'Agricultural Lands', 'Commercial', 'Residential')
-  BEGIN
-    SELECT RAISE(ABORT, 'Invalid property category');
-  END;
-`);
 
 // ---- Seed data (sample/demo listings; replace before business use) ----
 const img = (id) => `https://images.unsplash.com/${id}?auto=format&fit=crop&w=1200&q=80`;
@@ -538,7 +747,7 @@ const sampleProperties = [
   }),
 ];
 
-const insertProperty = db.prepare(`
+const INSERT_PROPERTY_SQL = `
   INSERT INTO properties (
     title, purpose, category, type, area, city, price, bedrooms, bathrooms,
     size_sqft, plot_size, total_square_yards, road_facing, road_size,
@@ -548,10 +757,10 @@ const insertProperty = db.prepare(`
     owner_rate_per_sq_yard, final_negotiable_rate_per_sq_yard,
     description, image_url, image_urls, featured
   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-`);
+`;
 
-function insertSampleProperty(p) {
-  insertProperty.run(
+async function insertSampleProperty(p) {
+  await run(INSERT_PROPERTY_SQL, [
     p.title, p.purpose, p.category, p.type, p.area, p.city, p.price,
     p.bedrooms, p.bathrooms, p.size_sqft, p.plot_size,
     p.total_square_yards, p.road_facing, p.road_size, p.venture_name,
@@ -560,48 +769,112 @@ function insertSampleProperty(p) {
     p.outer_ring_road_distance, p.regional_ring_road_distance,
     p.owner_rate_per_sq_yard, p.final_negotiable_rate_per_sq_yard,
     p.description, p.images[0] || '', JSON.stringify(p.images), p.featured,
-  );
+  ]);
 }
 
-const propertyCount = db.prepare('SELECT COUNT(*) AS c FROM properties').get().c;
-if (propertyCount === 0) {
-  for (const p of sampleProperties) insertSampleProperty(p);
-  console.log(`Seeded ${sampleProperties.length} sample properties.`);
-}
-
-// Add the complete demonstration property once to an existing deployed
-// database too. The marker prevents it from returning after an admin
-// deliberately deletes it; a fresh/reset database receives it above.
-db.exec(`
-  CREATE TABLE IF NOT EXISTS app_meta (
-    key TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-  );
-`);
-const properSampleMarker = db.prepare(
-  "SELECT value FROM app_meta WHERE key = 'proper_sample_property_v1'",
-).get();
-if (!properSampleMarker) {
-  const existingProperSample = db.prepare(
-    'SELECT id FROM properties WHERE title = ?',
-  ).get(properSampleProperty.title);
-  if (!existingProperSample) {
-    insertSampleProperty(properSampleProperty);
-    console.log(`Seeded sample property: ${properSampleProperty.title}`);
+async function seed() {
+  // Samples are seeded only into an empty properties table, exactly as
+  // before. On Neon this runs once; later restarts see the saved rows
+  // (including real Admin-added properties) and seed nothing.
+  const propertyCount = (await get('SELECT COUNT(*) AS c FROM properties')).c;
+  if (Number(propertyCount) === 0) {
+    for (const p of sampleProperties) await insertSampleProperty(p);
+    console.log(`Seeded ${sampleProperties.length} sample properties.`);
   }
-  db.prepare(
-    "INSERT INTO app_meta (key, value) VALUES ('proper_sample_property_v1', 'seeded')",
-  ).run();
+
+  // Add the complete demonstration property once to an existing database
+  // too. The marker prevents it from returning after an admin
+  // deliberately deletes it; a fresh database receives it above.
+  const properSampleMarker = await get(
+    "SELECT value FROM app_meta WHERE key = 'proper_sample_property_v1'",
+  );
+  if (!properSampleMarker) {
+    const existingProperSample = await get(
+      'SELECT id FROM properties WHERE title = ?',
+      [properSampleProperty.title],
+    );
+    if (!existingProperSample) {
+      await insertSampleProperty(properSampleProperty);
+      console.log(`Seeded sample property: ${properSampleProperty.title}`);
+    }
+    await run(
+      "INSERT INTO app_meta (key, value) VALUES ('proper_sample_property_v1', 'seeded')",
+    );
+  }
+
+  // Seed the admin account from environment settings.
+  const adminEmail = (process.env.ADMIN_EMAIL || 'admin@terraa.local').toLowerCase();
+  const adminPassword = process.env.ADMIN_PASSWORD || 'TerraaAdmin123!';
+  const existingAdmin = await get('SELECT id FROM users WHERE email = ?', [adminEmail]);
+  if (!existingAdmin) {
+    await run(
+      'INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?)',
+      ['Terraa Real.in Admin', adminEmail, bcrypt.hashSync(adminPassword, 10), 'admin'],
+    );
+    console.log(`Seeded admin account: ${adminEmail}`);
+  }
 }
 
-// ---- Seed the admin account from environment settings ----
-const adminEmail = (process.env.ADMIN_EMAIL || 'admin@terraa.local').toLowerCase();
-const adminPassword = process.env.ADMIN_PASSWORD || 'TerraaAdmin123!';
-const existingAdmin = db.prepare('SELECT id FROM users WHERE email = ?').get(adminEmail);
-if (!existingAdmin) {
-  db.prepare('INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?)')
-    .run('Terraa Real.in Admin', adminEmail, bcrypt.hashSync(adminPassword, 10), 'admin');
-  console.log(`Seeded admin account: ${adminEmail}`);
+let initPromise = null;
+
+// Create/migrate tables and seed. The server awaits this before it
+// starts listening, so a bad DATABASE_URL fails loudly at startup
+// instead of on the first visitor request.
+function init() {
+  if (!initPromise) {
+    initPromise = (async () => {
+      if (isPostgres) {
+        // Serialize first-boot seeding if two instances ever start at
+        // once; the lock is released when this connection is returned.
+        const client = await pool.connect();
+        try {
+          await client.query('SELECT pg_advisory_lock($1)', [727272]);
+          await migrateSchema();
+          await seed();
+        } finally {
+          await client.query('SELECT pg_advisory_unlock($1)', [727272]).catch(() => {});
+          client.release();
+        }
+      } else {
+        await migrateSchema();
+        await seed();
+      }
+      console.log(isPostgres
+        ? 'Database: PostgreSQL (DATABASE_URL)'
+        : 'Database: local SQLite (DATABASE_URL not set)');
+    })();
+    // Allow a retry after a transient first-boot failure.
+    initPromise.catch(() => { initPromise = null; });
+  }
+  return initPromise;
 }
 
-module.exports = db;
+async function close() {
+  if (pool) await pool.end();
+  if (sqlite) sqlite.close();
+}
+
+// Familiar prepare() shape from the SQLite code, now async so the same
+// route SQL works on PostgreSQL: await db.prepare(sql).get(...params)
+function prepare(sql) {
+  return {
+    get: (...params) => get(sql, params),
+    all: (...params) => all(sql, params),
+    run: (...params) => run(sql, params),
+  };
+}
+
+module.exports = {
+  prepare,
+  isPostgres,
+  dialect: isPostgres ? 'postgres' : 'sqlite',
+  init,
+  get,
+  all,
+  run,
+  exec,
+  close,
+  // Exported for unit tests of the dialect translation.
+  convertSqlForPostgres,
+  postgresPoolConfig,
+};

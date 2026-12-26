@@ -13,7 +13,9 @@ const {
   serializePublicProperty,
 } = require('../propertySerializer');
 
-const router = express.Router();
+const { wrapRouter } = require('../middleware/asyncHandler');
+
+const router = wrapRouter(express.Router());
 const PURPOSES = ['buy', 'invest'];
 const CATEGORIES = ['Open Plots', 'Agricultural Lands', 'Commercial', 'Residential'];
 
@@ -167,7 +169,7 @@ function parseOptionalNumber(value, label) {
   return number;
 }
 
-function listProperties(query, { admin = false } = {}) {
+async function listProperties(query, { admin = false } = {}) {
   const {
     purpose, category, area, location, type, maxPrice, minPrice, q,
     bedrooms, featured, village, mandal, district, state, venture,
@@ -235,7 +237,7 @@ function listProperties(query, { admin = false } = {}) {
   }
 
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-  const rows = db.prepare(
+  const rows = await db.prepare(
     `SELECT * FROM properties ${where} ORDER BY featured DESC, created_at DESC, id DESC`,
   ).all(...params);
   return rows.map(admin ? serializeAdminProperty : serializePublicProperty);
@@ -248,44 +250,44 @@ function handleError(res, error) {
 }
 
 // Protected admin reads must be declared before /:id.
-router.get('/admin', requireLogin, requireAdmin, (req, res) => {
+router.get('/admin', requireLogin, requireAdmin, async (req, res) => {
   try {
-    res.json({ properties: listProperties(req.query, { admin: true }) });
+    res.json({ properties: await listProperties(req.query, { admin: true }) });
   } catch (error) {
     handleError(res, error);
   }
 });
 
-router.get('/admin/:id', requireLogin, requireAdmin, (req, res) => {
-  const property = db.prepare('SELECT * FROM properties WHERE id = ?').get(req.params.id);
+router.get('/admin/:id', requireLogin, requireAdmin, async (req, res) => {
+  const property = await db.prepare('SELECT * FROM properties WHERE id = ?').get(req.params.id);
   if (!property) return res.status(404).json({ error: 'Property not found.' });
   return res.json({ property: serializeAdminProperty(property) });
 });
 
 // GET /api/properties?purpose=buy&category=Open%20Plots&village=Tellapur&maxPrice=20000000
-router.get('/', (req, res) => {
+router.get('/', async (req, res) => {
   try {
-    res.json({ properties: listProperties(req.query) });
+    res.json({ properties: await listProperties(req.query) });
   } catch (error) {
     handleError(res, error);
   }
 });
 
-router.get('/:id', (req, res) => {
-  const property = db.prepare('SELECT * FROM properties WHERE id = ?').get(req.params.id);
+router.get('/:id', async (req, res) => {
+  const property = await db.prepare('SELECT * FROM properties WHERE id = ?').get(req.params.id);
   if (!property) return res.status(404).json({ error: 'Property not found.' });
   return res.json({ property: serializePublicProperty(property) });
 });
 
-router.post('/', requireLogin, requireAdmin, (req, res) => {
+router.post('/', requireLogin, requireAdmin, async (req, res) => {
   try {
     const fields = cleanPropertyInput(req.body || {});
     const placeholders = PROPERTY_COLUMNS.map(() => '?').join(', ');
-    const result = db.prepare(`
+    const result = await db.prepare(`
       INSERT INTO properties (${PROPERTY_COLUMNS.join(', ')})
       VALUES (${placeholders})
     `).run(...PROPERTY_COLUMNS.map((column) => fields[column]));
-    const property = db.prepare('SELECT * FROM properties WHERE id = ?')
+    const property = await db.prepare('SELECT * FROM properties WHERE id = ?')
       .get(result.lastInsertRowid);
     return res.status(201).json({ property: serializeAdminProperty(property) });
   } catch (error) {
@@ -293,23 +295,23 @@ router.post('/', requireLogin, requireAdmin, (req, res) => {
   }
 });
 
-router.put('/:id', requireLogin, requireAdmin, (req, res) => {
+router.put('/:id', requireLogin, requireAdmin, async (req, res) => {
   try {
-    const existing = db.prepare('SELECT id FROM properties WHERE id = ?').get(req.params.id);
+    const existing = await db.prepare('SELECT id FROM properties WHERE id = ?').get(req.params.id);
     if (!existing) return res.status(404).json({ error: 'Property not found.' });
     const fields = cleanPropertyInput(req.body || {});
     const assignments = PROPERTY_COLUMNS.map((column) => `${column} = ?`).join(', ');
-    db.prepare(`UPDATE properties SET ${assignments} WHERE id = ?`)
+    await db.prepare(`UPDATE properties SET ${assignments} WHERE id = ?`)
       .run(...PROPERTY_COLUMNS.map((column) => fields[column]), req.params.id);
-    const property = db.prepare('SELECT * FROM properties WHERE id = ?').get(req.params.id);
+    const property = await db.prepare('SELECT * FROM properties WHERE id = ?').get(req.params.id);
     return res.json({ property: serializeAdminProperty(property) });
   } catch (error) {
     return handleError(res, error);
   }
 });
 
-router.delete('/:id', requireLogin, requireAdmin, (req, res) => {
-  const result = db.prepare('DELETE FROM properties WHERE id = ?').run(req.params.id);
+router.delete('/:id', requireLogin, requireAdmin, async (req, res) => {
+  const result = await db.prepare('DELETE FROM properties WHERE id = ?').run(req.params.id);
   if (result.changes === 0) return res.status(404).json({ error: 'Property not found.' });
   return res.json({ ok: true });
 });

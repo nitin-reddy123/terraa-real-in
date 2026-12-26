@@ -4,11 +4,13 @@ const db = require('../db');
 const { requireLogin } = require('../middleware/auth');
 const { serializePublicProperty } = require('../propertySerializer');
 
-const router = express.Router();
+const { wrapRouter } = require('../middleware/asyncHandler');
+
+const router = wrapRouter(express.Router());
 router.use(requireLogin);
 
-router.get('/', (req, res) => {
-  const rows = db.prepare(`
+router.get('/', async (req, res) => {
+  const rows = await db.prepare(`
     SELECT p.* FROM favourites f
     JOIN properties p ON p.id = f.property_id
     WHERE f.user_id = ?
@@ -18,16 +20,16 @@ router.get('/', (req, res) => {
   res.json({ properties: rows.map(serializePublicProperty) });
 });
 
-router.post('/:propertyId', (req, res) => {
-  const property = db.prepare('SELECT id FROM properties WHERE id = ?').get(req.params.propertyId);
+router.post('/:propertyId', async (req, res) => {
+  const property = await db.prepare('SELECT id FROM properties WHERE id = ?').get(req.params.propertyId);
   if (!property) return res.status(404).json({ error: 'Property not found.' });
-  db.prepare('INSERT OR IGNORE INTO favourites (user_id, property_id) VALUES (?, ?)')
+  await db.prepare('INSERT OR IGNORE INTO favourites (user_id, property_id) VALUES (?, ?)')
     .run(req.user.id, req.params.propertyId);
   res.status(201).json({ ok: true });
 });
 
-router.delete('/:propertyId', (req, res) => {
-  db.prepare('DELETE FROM favourites WHERE user_id = ? AND property_id = ?')
+router.delete('/:propertyId', async (req, res) => {
+  await db.prepare('DELETE FROM favourites WHERE user_id = ? AND property_id = ?')
     .run(req.user.id, req.params.propertyId);
   res.json({ ok: true });
 });
