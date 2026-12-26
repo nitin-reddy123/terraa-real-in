@@ -2,6 +2,7 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 import Nav from './components/Nav';
 import Logo from './components/Logo';
 import Chatbot from './components/Chatbot';
+import CursorGlow from './components/CursorGlow';
 import Home from './pages/Home';
 import Properties from './pages/Properties';
 import PropertyDetail from './pages/PropertyDetail';
@@ -14,6 +15,7 @@ import Admin from './pages/Admin';
 export default function App() {
   return (
     <div className="app">
+      <CursorGlow />
       <Nav />
       <Routes>
         <Route path="/" element={<Home />} />

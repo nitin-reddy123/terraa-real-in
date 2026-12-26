@@ -315,7 +315,41 @@ function sample(overrides) {
   };
 }
 
+const properSampleProperty = sample({
+  title: 'Sample Open Plot at Mokila',
+  purpose: 'buy',
+  category: 'Open Plots',
+  type: 'Plot',
+  area: 'Mokila',
+  location_name: 'Mokila',
+  village: 'Mokila',
+  mandal: 'Shankarpally',
+  district: 'Rangareddy',
+  state: 'Telangana',
+  price: 6000000,
+  size_sqft: 1800,
+  plot_size: '36 × 50 ft',
+  total_square_yards: 200,
+  road_facing: 'East',
+  road_size: '40 ft',
+  venture_name: 'Terraa Sample Enclave',
+  national_highway_distance: '12 km',
+  service_road_distance: '1 km',
+  outer_ring_road_distance: '7 km',
+  regional_ring_road_distance: '24 km',
+  owner_rate_per_sq_yard: 28500,
+  final_negotiable_rate_per_sq_yard: 27500,
+  description: 'Sample property for demonstration: an east-facing 200 sq.yd open plot in a planned venture at Mokila, with a 40 ft road and access towards the Outer Ring Road. This is not a real listing; replace all details with verified site information before business use.',
+  images: [
+    img('photo-1500382017468-9049fed747ef'),
+    img('photo-1500076656116-558758c991c1'),
+    img('photo-1625246333195-78d9c38ad449'),
+  ],
+  featured: 1,
+});
+
 const sampleProperties = [
+  properSampleProperty,
   sample({
     title: 'Open plot in a developing venture',
     purpose: 'invest',
@@ -504,32 +538,60 @@ const sampleProperties = [
   }),
 ];
 
+const insertProperty = db.prepare(`
+  INSERT INTO properties (
+    title, purpose, category, type, area, city, price, bedrooms, bathrooms,
+    size_sqft, plot_size, total_square_yards, road_facing, road_size,
+    venture_name, location_name, village, mandal, district, state,
+    national_highway_distance, service_road_distance,
+    outer_ring_road_distance, regional_ring_road_distance,
+    owner_rate_per_sq_yard, final_negotiable_rate_per_sq_yard,
+    description, image_url, image_urls, featured
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`);
+
+function insertSampleProperty(p) {
+  insertProperty.run(
+    p.title, p.purpose, p.category, p.type, p.area, p.city, p.price,
+    p.bedrooms, p.bathrooms, p.size_sqft, p.plot_size,
+    p.total_square_yards, p.road_facing, p.road_size, p.venture_name,
+    p.location_name, p.village, p.mandal, p.district, p.state,
+    p.national_highway_distance, p.service_road_distance,
+    p.outer_ring_road_distance, p.regional_ring_road_distance,
+    p.owner_rate_per_sq_yard, p.final_negotiable_rate_per_sq_yard,
+    p.description, p.images[0] || '', JSON.stringify(p.images), p.featured,
+  );
+}
+
 const propertyCount = db.prepare('SELECT COUNT(*) AS c FROM properties').get().c;
 if (propertyCount === 0) {
-  const insert = db.prepare(`
-    INSERT INTO properties (
-      title, purpose, category, type, area, city, price, bedrooms, bathrooms,
-      size_sqft, plot_size, total_square_yards, road_facing, road_size,
-      venture_name, location_name, village, mandal, district, state,
-      national_highway_distance, service_road_distance,
-      outer_ring_road_distance, regional_ring_road_distance,
-      owner_rate_per_sq_yard, final_negotiable_rate_per_sq_yard,
-      description, image_url, image_urls, featured
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-  for (const p of sampleProperties) {
-    insert.run(
-      p.title, p.purpose, p.category, p.type, p.area, p.city, p.price,
-      p.bedrooms, p.bathrooms, p.size_sqft, p.plot_size,
-      p.total_square_yards, p.road_facing, p.road_size, p.venture_name,
-      p.location_name, p.village, p.mandal, p.district, p.state,
-      p.national_highway_distance, p.service_road_distance,
-      p.outer_ring_road_distance, p.regional_ring_road_distance,
-      p.owner_rate_per_sq_yard, p.final_negotiable_rate_per_sq_yard,
-      p.description, p.images[0] || '', JSON.stringify(p.images), p.featured,
-    );
-  }
+  for (const p of sampleProperties) insertSampleProperty(p);
   console.log(`Seeded ${sampleProperties.length} sample properties.`);
+}
+
+// Add the complete demonstration property once to an existing deployed
+// database too. The marker prevents it from returning after an admin
+// deliberately deletes it; a fresh/reset database receives it above.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS app_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+`);
+const properSampleMarker = db.prepare(
+  "SELECT value FROM app_meta WHERE key = 'proper_sample_property_v1'",
+).get();
+if (!properSampleMarker) {
+  const existingProperSample = db.prepare(
+    'SELECT id FROM properties WHERE title = ?',
+  ).get(properSampleProperty.title);
+  if (!existingProperSample) {
+    insertSampleProperty(properSampleProperty);
+    console.log(`Seeded sample property: ${properSampleProperty.title}`);
+  }
+  db.prepare(
+    "INSERT INTO app_meta (key, value) VALUES ('proper_sample_property_v1', 'seeded')",
+  ).run();
 }
 
 // ---- Seed the admin account from environment settings ----
